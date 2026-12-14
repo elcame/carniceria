@@ -1,0 +1,18 @@
+User-agent: *
+Allow: /
+Allow: /registro
+Allow: /ingresar
+
+Disallow: /panel
+Disallow: /inventario
+Disallow: /ventas
+Disallow: /clientes
+Disallow: /gastos
+Disallow: /cajeros
+Disallow: /sucursales
+Disallow: /preparacion
+Disallow: /resultado
+Disallow: /impresion
+Disallow: /ingreso
+
+Sitemap: https://TU-DOMINIO.com/sitemap.xml

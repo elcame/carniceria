@@ -1,0 +1,14 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: carniceria
+      POSTGRES_PASSWORD: carniceria
+      POSTGRES_DB: carniceria
+    ports:
+      - "5432:5432"
+    volumes:
+      - carniceria_pg:/var/lib/postgresql/data
+
+volumes:
+  carniceria_pg:
