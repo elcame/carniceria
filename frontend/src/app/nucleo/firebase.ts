@@ -1,11 +1,7 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
+import { firebaseConfig } from './firebase.config';
 
-const app = initializeApp({
-  apiKey: 'AIzaSyBVBUJCwVeoj9XDPsbt3b2i9tXWiTCqAbU',
-  authDomain: 'dianeto-carniceria.firebaseapp.com',
-  projectId: 'dianeto-carniceria',
-  appId: '1:271291771780:web:a2d11663c9f9a671744bd1',
-});
+const app = initializeApp(firebaseConfig);
 
 export const firebaseAuth = getAuth(app);

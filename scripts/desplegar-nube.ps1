@@ -19,12 +19,9 @@ Log "proyecto $proyecto"
 gcloud config set project $proyecto | Out-Null
 
 $bill = gcloud billing projects describe $proyecto --format='value(billingAccountName)'
-if (-not $bill) {
-    foreach ($cuenta in @('010DD3-10C81F-71D3D3', '01BC90-7AD0C9-603F94')) {
-        Log "enlazando facturacion $cuenta"
-        gcloud billing projects link $proyecto --billing-account=$cuenta
-        if ($LASTEXITCODE -eq 0) { break }
-    }
+if (-not $bill -and $env:BILLING_ACCOUNT) {
+    Log 'enlazando facturacion desde BILLING_ACCOUNT'
+    gcloud billing projects link $proyecto --billing-account=$env:BILLING_ACCOUNT
 }
 $bill = gcloud billing projects describe $proyecto --format='value(billingAccountName)'
 Log "facturacion $bill"

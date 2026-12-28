@@ -1,17 +1,4 @@
 {
-  "auth": {
-    "providers": {
-      "googleSignIn": {
-        "oAuthBrandDisplayName": "DíaNeto",
-        "supportEmail": "camelo794@gmail.com",
-        "authorizedRedirectUris": [
-          "https://dianeto-carniceria.web.app",
-          "https://dianeto-carniceria.firebaseapp.com",
-          "http://localhost"
-        ]
-      }
-    }
-  },
   "firestore": {
     "rules": "firestore.rules",
     "indexes": "firestore.indexes.json",

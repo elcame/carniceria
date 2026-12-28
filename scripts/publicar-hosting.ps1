@@ -7,6 +7,10 @@ function Log($m) {
     Write-Host $linea
 }
 "" | Set-Content -Path $log
+$configFirebase = 'C:\Users\pc\carniceria\frontend\src\app\nucleo\firebase.config.ts'
+if (-not (Test-Path $configFirebase)) {
+    throw 'falta frontend/src/app/nucleo/firebase.config.ts; copielo desde firebase.config.example.ts'
+}
 Log 'compilando frontend'
 Set-Location 'C:\Users\pc\carniceria\frontend'
 npm run build
