@@ -3,19 +3,25 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sort"
 	"strings"
+	"time"
 
+	"cloud.google.com/go/firestore"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pc/carniceria/internal/auditoria"
+	"github.com/pc/carniceria/internal/plataforma"
+	"github.com/pc/carniceria/internal/tienda"
 )
 
 type Repositorio struct {
-	db *pgxpool.Pool
+	db  *tienda.Cliente
+	aud *auditoria.Registrador
 }
 
-func NuevoRepositorio(db *pgxpool.Pool) *Repositorio {
-	return &Repositorio{db: db}
+func NuevoRepositorio(db *tienda.Cliente, aud *auditoria.Registrador) *Repositorio {
+	return &Repositorio{db: db, aud: aud}
 }
 
 type usuarioFila struct {
@@ -28,183 +34,271 @@ type usuarioFila struct {
 	Activo       bool
 }
 
+func usuarioDe(id uuid.UUID, m map[string]any) usuarioFila {
+	return usuarioFila{
+		ID:           id,
+		CarniceriaID: tienda.UUID(m, "carniceriaId"),
+		Email:        tienda.Cadena(m, "email"),
+		PasswordHash: tienda.Cadena(m, "passwordHash"),
+		Nombre:       tienda.Cadena(m, "nombre"),
+		Rol:          tienda.Cadena(m, "rol"),
+		Activo:       tienda.Bool(m, "activo"),
+	}
+}
+
 func (r *Repositorio) Registrar(ctx context.Context, req RegistroRequest, hash string) (usuarioFila, uuid.UUID, error) {
-	tx, err := r.db.Begin(ctx)
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	existentes, err := r.db.Donde(ctx, "usuarios", "email", email)
 	if err != nil {
 		return usuarioFila{}, uuid.Nil, err
 	}
-	defer tx.Rollback(ctx)
-
-	var carniceriaID uuid.UUID
-	err = tx.QueryRow(ctx, `
-		INSERT INTO carnicerias(nombre, nit, telefono, direccion)
-		VALUES($1,$2,$3,$4) RETURNING id`,
-		strings.TrimSpace(req.CarniceriaNombre),
-		strings.TrimSpace(req.NIT),
-		strings.TrimSpace(req.Telefono),
-		strings.TrimSpace(req.Direccion),
-	).Scan(&carniceriaID)
-	if err != nil {
-		return usuarioFila{}, uuid.Nil, err
+	if len(existentes) > 0 {
+		return usuarioFila{}, uuid.Nil, errors.New("ese correo ya tiene cuenta")
 	}
 
+	carniceriaID := uuid.New()
+	sucursalID := uuid.New()
+	usuarioID := uuid.New()
+	ahora := time.Now()
 	sucursalNombre := strings.TrimSpace(req.SucursalNombre)
 	if sucursalNombre == "" {
 		sucursalNombre = "Principal"
 	}
-	var sucursalID uuid.UUID
-	err = tx.QueryRow(ctx, `
-		INSERT INTO sucursales(carniceria_id, nombre, direccion)
-		VALUES($1,$2,$3) RETURNING id`,
-		carniceriaID, sucursalNombre, strings.TrimSpace(req.SucursalDireccion),
-	).Scan(&sucursalID)
+	u := usuarioFila{
+		ID: usuarioID, CarniceriaID: carniceriaID, Email: email,
+		PasswordHash: hash, Nombre: strings.TrimSpace(req.Nombre), Rol: "dueno", Activo: true,
+	}
+
+	err = r.db.EnTx(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+		if err := tx.Set(r.db.Ref("carnicerias", carniceriaID.String()), map[string]any{
+			"nombre":    strings.TrimSpace(req.CarniceriaNombre),
+			"nit":       strings.TrimSpace(req.NIT),
+			"telefono":  strings.TrimSpace(req.Telefono),
+			"direccion": strings.TrimSpace(req.Direccion),
+			"creadaEn":  ahora,
+		}); err != nil {
+			return err
+		}
+		if err := tx.Set(r.db.Ref("sucursales", sucursalID.String()), map[string]any{
+			"carniceriaId":     carniceriaID.String(),
+			"nombre":           sucursalNombre,
+			"direccion":        strings.TrimSpace(req.SucursalDireccion),
+			"formatoImpresion": "ticket80",
+			"activa":           true,
+			"creadaEn":         ahora,
+		}); err != nil {
+			return err
+		}
+		if err := tx.Set(r.db.Ref("usuarios", usuarioID.String()), map[string]any{
+			"carniceriaId": carniceriaID.String(),
+			"email":        email,
+			"passwordHash": hash,
+			"nombre":       u.Nombre,
+			"rol":          "dueno",
+			"activo":       true,
+			"creadoEn":     ahora,
+		}); err != nil {
+			return err
+		}
+		return tx.Set(r.db.Ref("consecutivos", carniceriaID.String()), map[string]any{
+			"ultimo":           int64(0),
+			"productoNumero":   0,
+			"proveedorNumero":  0,
+		})
+	})
 	if err != nil {
-		return usuarioFila{}, uuid.Nil, err
-	}
-
-	var u usuarioFila
-	err = tx.QueryRow(ctx, `
-		INSERT INTO usuarios(carniceria_id, email, password_hash, nombre, rol)
-		VALUES($1,$2,$3,$4,'dueno')
-		RETURNING id, carniceria_id, email, password_hash, nombre, rol, activo`,
-		carniceriaID, strings.ToLower(strings.TrimSpace(req.Email)), hash, strings.TrimSpace(req.Nombre),
-	).Scan(&u.ID, &u.CarniceriaID, &u.Email, &u.PasswordHash, &u.Nombre, &u.Rol, &u.Activo)
-	if err != nil {
-		return usuarioFila{}, uuid.Nil, err
-	}
-
-	if _, err := tx.Exec(ctx, `INSERT INTO consecutivos(carniceria_id, ultimo) VALUES($1,0)`, carniceriaID); err != nil {
-		return usuarioFila{}, uuid.Nil, err
-	}
-
-	if err := tx.Commit(ctx); err != nil {
 		return usuarioFila{}, uuid.Nil, err
 	}
 	return u, sucursalID, nil
 }
 
 func (r *Repositorio) BuscarPorEmail(ctx context.Context, email string) (usuarioFila, error) {
-	var u usuarioFila
-	err := r.db.QueryRow(ctx, `
-		SELECT id, carniceria_id, email, password_hash, nombre, rol, activo
-		FROM usuarios WHERE lower(email)=$1 AND activo=TRUE
-		LIMIT 1`, strings.ToLower(strings.TrimSpace(email)),
-	).Scan(&u.ID, &u.CarniceriaID, &u.Email, &u.PasswordHash, &u.Nombre, &u.Rol, &u.Activo)
-	if errors.Is(err, pgx.ErrNoRows) {
+	u, err := r.BuscarCuentaPorEmail(ctx, email)
+	if err != nil {
+		return usuarioFila{}, err
+	}
+	if u == nil || !u.Activo {
 		return usuarioFila{}, errors.New("credenciales inválidas")
 	}
-	return u, err
+	return *u, nil
 }
 
-func (r *Repositorio) PrimeraSucursalDueno(ctx context.Context, carniceriaID uuid.UUID) (uuid.UUID, error) {
-	var id uuid.UUID
-	err := r.db.QueryRow(ctx, `
-		SELECT id FROM sucursales
-		WHERE carniceria_id=$1 AND activa=TRUE
-		ORDER BY creada_en ASC LIMIT 1`, carniceriaID).Scan(&id)
-	return id, err
-}
-
-func (r *Repositorio) PrimeraSucursalCajero(ctx context.Context, usuarioID uuid.UUID) (uuid.UUID, error) {
-	var id uuid.UUID
-	err := r.db.QueryRow(ctx, `
-		SELECT s.id FROM sucursales s
-		JOIN usuario_sucursales us ON us.sucursal_id=s.id
-		WHERE us.usuario_id=$1 AND s.activa=TRUE
-		ORDER BY s.creada_en ASC LIMIT 1`, usuarioID).Scan(&id)
-	return id, err
-}
-
-func (r *Repositorio) CrearCajero(ctx context.Context, carniceriaID uuid.UUID, req CrearCajeroRequest, hash string) (UsuarioVista, error) {
-	tx, err := r.db.Begin(ctx)
-	if err != nil {
-		return UsuarioVista{}, err
-	}
-	defer tx.Rollback(ctx)
-
-	var u UsuarioVista
-	err = tx.QueryRow(ctx, `
-		INSERT INTO usuarios(carniceria_id, email, password_hash, nombre, rol)
-		VALUES($1,$2,$3,$4,'cajero')
-		RETURNING id, email, nombre, rol, activo`,
-		carniceriaID,
-		strings.ToLower(strings.TrimSpace(req.Email)),
-		hash,
-		strings.TrimSpace(req.Nombre),
-	).Scan(&u.ID, &u.Email, &u.Nombre, &u.Rol, &u.Activo)
-	if err != nil {
-		return UsuarioVista{}, err
-	}
-
-	for _, sid := range req.Sucursales {
-		var ok bool
-		err = tx.QueryRow(ctx, `
-			SELECT EXISTS(
-				SELECT 1 FROM sucursales WHERE id=$1 AND carniceria_id=$2 AND activa=TRUE
-			)`, sid, carniceriaID).Scan(&ok)
-		if err != nil {
-			return UsuarioVista{}, err
-		}
-		if !ok {
-			return UsuarioVista{}, errors.New("sucursal inválida")
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO usuario_sucursales(usuario_id, sucursal_id) VALUES($1,$2)
-			ON CONFLICT DO NOTHING`, u.ID, sid); err != nil {
-			return UsuarioVista{}, err
-		}
-		u.Sucursales = append(u.Sucursales, sid)
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return UsuarioVista{}, err
-	}
-	return u, nil
-}
-
-func (r *Repositorio) ListarCajeros(ctx context.Context, carniceriaID uuid.UUID) ([]UsuarioVista, error) {
-	rows, err := r.db.Query(ctx, `
-		SELECT id, email, nombre, rol, activo
-		FROM usuarios WHERE carniceria_id=$1 AND rol='cajero'
-		ORDER BY nombre`, carniceriaID)
+func (r *Repositorio) BuscarCuentaPorEmail(ctx context.Context, email string) (*usuarioFila, error) {
+	docs, err := r.db.Donde(ctx, "usuarios", "email", strings.ToLower(strings.TrimSpace(email)))
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	var out []UsuarioVista
-	for rows.Next() {
-		var u UsuarioVista
-		if err := rows.Scan(&u.ID, &u.Email, &u.Nombre, &u.Rol, &u.Activo); err != nil {
-			return nil, err
+	var inactiva *usuarioFila
+	for _, doc := range docs {
+		u := usuarioDe(tienda.ID(doc), tienda.Datos(doc))
+		if u.Activo {
+			return &u, nil
 		}
-		srows, err := r.db.Query(ctx, `SELECT sucursal_id FROM usuario_sucursales WHERE usuario_id=$1`, u.ID)
+		copia := u
+		inactiva = &copia
+	}
+	return inactiva, nil
+}
+
+func (r *Repositorio) PrimeraSucursalDueno(ctx context.Context, carniceriaID uuid.UUID) (uuid.UUID, error) {
+	docs, err := r.db.Donde(ctx, "sucursales", "carniceriaId", carniceriaID.String())
+	if err != nil {
+		return uuid.Nil, err
+	}
+	type fila struct {
+		id uuid.UUID
+		t  time.Time
+	}
+	var activas []fila
+	for _, doc := range docs {
+		m := tienda.Datos(doc)
+		if !tienda.Bool(m, "activa") {
+			continue
+		}
+		activas = append(activas, fila{id: tienda.ID(doc), t: tienda.Fecha(m, "creadaEn")})
+	}
+	sort.Slice(activas, func(i, j int) bool { return activas[i].t.Before(activas[j].t) })
+	if len(activas) == 0 {
+		return uuid.Nil, errors.New("usuario sin sucursal asignada")
+	}
+	return activas[0].id, nil
+}
+
+func (r *Repositorio) PrimeraSucursalCajero(ctx context.Context, usuarioID uuid.UUID) (uuid.UUID, error) {
+	links, err := r.db.Donde(ctx, "usuarioSucursales", "usuarioId", usuarioID.String())
+	if err != nil {
+		return uuid.Nil, err
+	}
+	type fila struct {
+		id uuid.UUID
+		t  time.Time
+	}
+	var activas []fila
+	for _, link := range links {
+		sid := tienda.UUID(tienda.Datos(link), "sucursalId")
+		m, err := r.db.Leer(ctx, "sucursales", sid.String())
+		if err != nil {
+			return uuid.Nil, err
+		}
+		if m == nil || !tienda.Bool(m, "activa") {
+			continue
+		}
+		activas = append(activas, fila{id: sid, t: tienda.Fecha(m, "creadaEn")})
+	}
+	sort.Slice(activas, func(i, j int) bool { return activas[i].t.Before(activas[j].t) })
+	if len(activas) == 0 {
+		return uuid.Nil, errors.New("usuario sin sucursal asignada")
+	}
+	return activas[0].id, nil
+}
+
+func (r *Repositorio) CrearCajero(ctx context.Context, s plataforma.Sesion, req CrearCajeroRequest, hash string) (UsuarioVista, error) {
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	existentes, err := r.db.Donde(ctx, "usuarios", "email", email)
+	if err != nil {
+		return UsuarioVista{}, err
+	}
+	if len(existentes) > 0 {
+		return UsuarioVista{}, errors.New("ese correo ya tiene cuenta")
+	}
+	u := UsuarioVista{
+		ID: uuid.New(), Email: email, Nombre: strings.TrimSpace(req.Nombre), Rol: "cajero", Activo: true,
+	}
+	var sucNombres []string
+	err = r.db.EnTx(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+		sucNombres = nil
+		u.Sucursales = nil
+		for _, sid := range req.Sucursales {
+			m, err := tienda.TxLeer(tx, r.db.Ref("sucursales", sid.String()))
+			if err != nil {
+				return err
+			}
+			if m == nil || tienda.Cadena(m, "carniceriaId") != s.CarniceriaID.String() || !tienda.Bool(m, "activa") {
+				return errors.New("sucursal inválida")
+			}
+			u.Sucursales = append(u.Sucursales, sid)
+			sucNombres = append(sucNombres, tienda.Cadena(m, "nombre"))
+		}
+		if err := tx.Set(r.db.Ref("usuarios", u.ID.String()), map[string]any{
+			"carniceriaId": s.CarniceriaID.String(),
+			"email":        email,
+			"passwordHash": hash,
+			"nombre":       u.Nombre,
+			"rol":          "cajero",
+			"activo":       true,
+			"creadoEn":     time.Now(),
+		}); err != nil {
+			return err
+		}
+		for _, sid := range u.Sucursales {
+			if err := tx.Set(r.db.Ref("usuarioSucursales", tienda.ClavePar(u.ID, sid)), map[string]any{
+				"usuarioId":  u.ID.String(),
+				"sucursalId": sid.String(),
+			}); err != nil {
+				return err
+			}
+		}
+		ev := auditoria.DesdeSesion(
+			s, auditoria.AccionCrear, auditoria.EntidadCajero, auditoria.IDPtr(u.ID),
+			fmt.Sprintf("%s creó al cajero %s", auditoria.NombreActor(s), u.Nombre),
+			nil,
+			map[string]any{"nombre": u.Nombre, "email": u.Email, "activo": u.Activo, "sucursales": sucNombres},
+		)
+		return r.aud.EnTx(ctx, tx, ev)
+	})
+	return u, err
+}
+
+func (r *Repositorio) ListarCajeros(ctx context.Context, carniceriaID uuid.UUID) ([]UsuarioVista, error) {
+	docs, err := r.db.Donde(ctx, "usuarios", "carniceriaId", carniceriaID.String())
+	if err != nil {
+		return nil, err
+	}
+	var out []UsuarioVista
+	for _, doc := range docs {
+		m := tienda.Datos(doc)
+		if tienda.Cadena(m, "rol") != "cajero" {
+			continue
+		}
+		u := UsuarioVista{
+			ID: tienda.ID(doc), Email: tienda.Cadena(m, "email"), Nombre: tienda.Cadena(m, "nombre"),
+			Rol: "cajero", Activo: tienda.Bool(m, "activo"),
+		}
+		links, err := r.db.Donde(ctx, "usuarioSucursales", "usuarioId", u.ID.String())
 		if err != nil {
 			return nil, err
 		}
-		for srows.Next() {
-			var sid uuid.UUID
-			if err := srows.Scan(&sid); err != nil {
-				srows.Close()
-				return nil, err
-			}
-			u.Sucursales = append(u.Sucursales, sid)
+		for _, link := range links {
+			u.Sucursales = append(u.Sucursales, tienda.UUID(tienda.Datos(link), "sucursalId"))
 		}
-		srows.Close()
 		out = append(out, u)
 	}
-	return out, rows.Err()
+	sort.Slice(out, func(i, j int) bool { return out[i].Nombre < out[j].Nombre })
+	return out, nil
 }
 
-func (r *Repositorio) SetActivo(ctx context.Context, carniceriaID, usuarioID uuid.UUID, activo bool) error {
-	tag, err := r.db.Exec(ctx, `
-		UPDATE usuarios SET activo=$1
-		WHERE id=$2 AND carniceria_id=$3 AND rol='cajero'`, activo, usuarioID, carniceriaID)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return errors.New("cajero no encontrado")
-	}
-	return nil
+func (r *Repositorio) SetActivo(ctx context.Context, s plataforma.Sesion, usuarioID uuid.UUID, activo bool) error {
+	return r.db.EnTx(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
+		m, err := tienda.TxLeer(tx, r.db.Ref("usuarios", usuarioID.String()))
+		if err != nil {
+			return err
+		}
+		if m == nil || tienda.Cadena(m, "carniceriaId") != s.CarniceriaID.String() || tienda.Cadena(m, "rol") != "cajero" {
+			return errors.New("cajero no encontrado")
+		}
+		prev := tienda.Bool(m, "activo")
+		nombre := tienda.Cadena(m, "nombre")
+		if err := tx.Update(r.db.Ref("usuarios", usuarioID.String()), []firestore.Update{{Path: "activo", Value: activo}}); err != nil {
+			return err
+		}
+		if ant, nvo, hay := auditoria.CamposCambiados(map[string]any{"activo": prev}, map[string]any{"activo": activo}); hay {
+			resumen := fmt.Sprintf("%s desactivó al cajero %s", auditoria.NombreActor(s), nombre)
+			if activo {
+				resumen = fmt.Sprintf("%s activó al cajero %s", auditoria.NombreActor(s), nombre)
+			}
+			ev := auditoria.DesdeSesion(s, auditoria.AccionModificar, auditoria.EntidadCajero, auditoria.IDPtr(usuarioID), resumen, ant, nvo)
+			return r.aud.EnTx(ctx, tx, ev)
+		}
+		return nil
+	})
 }

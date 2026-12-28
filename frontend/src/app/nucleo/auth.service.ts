@@ -53,6 +53,10 @@ export class AuthService {
     this.guardar({ ...actual, sucursalActiva: sucursalId });
   }
 
+  guardarSesion(s: Sesion) {
+    this.guardar(s);
+  }
+
   private guardar(s: Sesion) {
     this._sesion.set(s);
     localStorage.setItem('carniceria_sesion', JSON.stringify(s));

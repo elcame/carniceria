@@ -1,5 +1,6 @@
 import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { ApiService } from '../nucleo/api.service';
+import { ConfirmacionEliminarSucursalComponent } from './confirmacion-eliminar/confirmacion-eliminar-sucursal.component';
 import { FormularioSucursalComponent } from './formulario/formulario-sucursal.component';
 import { ListadoSucursalesComponent } from './listado/listado-sucursales.component';
 import { Sucursal } from './models/sucursal';
@@ -13,6 +14,7 @@ import { ResumenSucursalesComponent } from './resumen/resumen-sucursales.compone
   selector: 'app-sucursales',
   standalone: true,
   imports: [
+    ConfirmacionEliminarSucursalComponent,
     FormularioSucursalComponent,
     ListadoSucursalesComponent,
     ResumenSucursalesComponent,
@@ -40,6 +42,8 @@ import { ResumenSucursalesComponent } from './resumen/resumen-sucursales.compone
         <app-listado-sucursales
           [sucursales]="sucursales()"
           [personalPorSucursal]="conteoPorSucursal()"
+          (editar)="abrirEdicion($event)"
+          (eliminar)="pedirEliminar($event)"
         />
         <app-personal-por-sucursal [sucursales]="sucursales()" [personas]="personas()" />
       </div>
@@ -61,12 +65,38 @@ import { ResumenSucursalesComponent } from './resumen/resumen-sucursales.compone
           </div>
         </div>
       }
+
+      @if (editando(); as actual) {
+        <div class="modal-fondo" (click)="cerrarEdicion()" role="presentation">
+          <div
+            class="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="titulo-editar-suc"
+            (click)="$event.stopPropagation()"
+          >
+            <header class="modal__cabecera">
+              <h2 id="titulo-editar-suc">Editar sucursal</h2>
+              <button type="button" class="cerrar" (click)="cerrarEdicion()" aria-label="Cerrar">×</button>
+            </header>
+            <app-formulario-sucursal [plano]="true" [sucursal]="actual" (guardada)="onGuardada()" />
+          </div>
+        </div>
+      }
+
+      @if (porEliminar(); as actual) {
+        <app-confirmacion-eliminar-sucursal
+          [sucursal]="actual"
+          (cerrar)="porEliminar.set(null)"
+          (eliminada)="onEliminada()"
+        />
+      }
     </section>
   `,
   styles: [
     `
       .sucursales {
-        max-width: 1100px;
+        max-width: 1280px;
       }
       .sucursales__intro {
         display: flex;
@@ -97,7 +127,14 @@ import { ResumenSucursalesComponent } from './resumen/resumen-sucursales.compone
       }
       .sucursales__stack {
         display: grid;
+        grid-template-columns: minmax(0, 1.45fr) minmax(280px, 0.95fr);
         gap: 1.15rem;
+        align-items: stretch;
+      }
+      @media (max-width: 960px) {
+        .sucursales__stack {
+          grid-template-columns: 1fr;
+        }
       }
       .modal-fondo {
         position: fixed;
@@ -147,6 +184,8 @@ export class SucursalesComponent implements OnInit {
   sucursales = signal<Sucursal[]>([]);
   personas = signal<PersonaResumen[]>([]);
   mostrarNuevo = signal(false);
+  editando = signal<Sucursal | null>(null);
+  porEliminar = signal<Sucursal | null>(null);
 
   readonly activas = computed(() => this.sucursales().filter((s) => s.activa).length);
   readonly personalUnico = computed(() => this.personas().length);
@@ -183,6 +222,28 @@ export class SucursalesComponent implements OnInit {
 
   onCreada(_: Sucursal) {
     this.cerrarNuevo();
+    this.cargar();
+  }
+
+  abrirEdicion(sucursal: Sucursal) {
+    this.editando.set(sucursal);
+  }
+
+  cerrarEdicion() {
+    this.editando.set(null);
+  }
+
+  onGuardada() {
+    this.cerrarEdicion();
+    this.cargar();
+  }
+
+  pedirEliminar(sucursal: Sucursal) {
+    this.porEliminar.set(sucursal);
+  }
+
+  onEliminada() {
+    this.porEliminar.set(null);
     this.cargar();
   }
 }

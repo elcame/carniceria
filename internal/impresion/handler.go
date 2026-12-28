@@ -11,12 +11,15 @@ import (
 	"runtime"
 	"strings"
 	"text/template"
+	"time"
 
+	"cloud.google.com/go/firestore"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pc/carniceria/internal/acceso"
 	"github.com/pc/carniceria/internal/plataforma"
 	"github.com/pc/carniceria/internal/recibos"
+	"github.com/pc/carniceria/internal/tienda"
 	"github.com/shopspring/decimal"
 )
 
@@ -25,21 +28,22 @@ type ConfigLocal struct {
 }
 
 type Handler struct {
-	db        *pgxpool.Pool
+	db        *tienda.Cliente
 	configDir string
 	recibos   *recibos.Handler
 }
 
-func NuevoHandler(db *pgxpool.Pool, configDir string) *Handler {
+func NuevoHandler(db *tienda.Cliente, configDir string) *Handler {
 	_ = os.MkdirAll(configDir, 0o755)
 	return &Handler{db: db, configDir: configDir}
 }
 
 func (h *Handler) Montar(r chi.Router) {
-	r.Get("/api/impresion/impresoras", h.listar)
-	r.Get("/api/impresion/preferida", h.preferida)
-	r.Put("/api/impresion/preferida", h.guardarPreferida)
-	r.Post("/api/impresion/imprimir/{ventaId}", h.imprimir)
+	ver := acceso.Entrar(h.db, acceso.Ventas)
+	r.With(ver).Get("/api/impresion/impresoras", h.listar)
+	r.With(ver).Get("/api/impresion/preferida", h.preferida)
+	r.With(ver).Put("/api/impresion/preferida", h.guardarPreferida)
+	r.With(ver).Post("/api/impresion/imprimir/{ventaId}", h.imprimir)
 }
 
 func (h *Handler) listar(w http.ResponseWriter, r *http.Request) {
@@ -56,7 +60,8 @@ func (h *Handler) preferida(w http.ResponseWriter, r *http.Request) {
 	cfg := h.leerConfig()
 	nombre := cfg.PorSucursal[s.SucursalActiva.String()]
 	var formato string
-	_ = h.db.QueryRow(r.Context(), `SELECT formato_impresion FROM sucursales WHERE id=$1`, s.SucursalActiva).Scan(&formato)
+	m, _ := h.db.Leer(r.Context(), "sucursales", s.SucursalActiva.String())
+	formato = tienda.Cadena(m, "formatoImpresion")
 	plataforma.JSON(w, http.StatusOK, map[string]string{
 		"impresora": nombre,
 		"formato":   formato,
@@ -87,11 +92,18 @@ func (h *Handler) guardarPreferida(w http.ResponseWriter, r *http.Request) {
 			plataforma.ErrorJSON(w, http.StatusBadRequest, "formato inválido")
 			return
 		}
-		if _, err := h.db.Exec(r.Context(), `
-			UPDATE sucursales SET formato_impresion=$1 WHERE id=$2 AND carniceria_id=$3`,
-			body.Formato, s.SucursalActiva, s.CarniceriaID); err != nil {
+		m, err := h.db.Leer(r.Context(), "sucursales", s.SucursalActiva.String())
+		if err != nil {
 			plataforma.ErrorJSON(w, http.StatusInternalServerError, err.Error())
 			return
+		}
+		if m != nil && tienda.Cadena(m, "carniceriaId") == s.CarniceriaID.String() {
+			if _, err := h.db.Ref("sucursales", s.SucursalActiva.String()).Update(r.Context(), []firestore.Update{
+				{Path: "formatoImpresion", Value: body.Formato},
+			}); err != nil {
+				plataforma.ErrorJSON(w, http.StatusInternalServerError, err.Error())
+				return
+			}
 		}
 	}
 	plataforma.JSON(w, http.StatusOK, map[string]string{"ok": "true"})
@@ -141,44 +153,75 @@ type reciboData struct {
 	}
 }
 
+func textoInstante(m map[string]any, k string) string {
+	t := tienda.Fecha(m, k)
+	if t.IsZero() {
+		return tienda.Cadena(m, k)
+	}
+	return tienda.RFC3339(t.In(time.Local))
+}
+
 func (h *Handler) cargarRecibo(r *http.Request, carniceriaID, ventaID uuid.UUID) (reciboData, error) {
 	var rec reciboData
-	err := h.db.QueryRow(r.Context(), `
-		SELECT v.consecutivo, v.estado, v.total, v.creada_en::text,
-		       c.nombre, c.nit, c.telefono, c.direccion,
-		       s.nombre, s.formato_impresion, u.nombre
-		FROM ventas v
-		JOIN carnicerias c ON c.id=v.carniceria_id
-		JOIN sucursales s ON s.id=v.sucursal_id
-		JOIN usuarios u ON u.id=v.usuario_id
-		WHERE v.id=$1 AND v.carniceria_id=$2`, ventaID, carniceriaID,
-	).Scan(&rec.Consecutivo, &rec.Estado, &rec.Total, &rec.Fecha,
-		&rec.Negocio, &rec.NIT, &rec.Telefono, &rec.Direccion,
-		&rec.Sucursal, &rec.Formato, &rec.Cajero)
+	venta, err := h.db.Leer(r.Context(), "ventas", ventaID.String())
 	if err != nil {
 		return rec, err
 	}
-	rows, err := h.db.Query(r.Context(), `
-		SELECT p.nombre, vi.cantidad, vi.precio_unitario, vi.subtotal
-		FROM venta_items vi JOIN productos p ON p.id=vi.producto_id
-		WHERE vi.venta_id=$1`, ventaID)
+	if venta == nil || tienda.Cadena(venta, "carniceriaId") != carniceriaID.String() {
+		return rec, fmt.Errorf("recibo no encontrado")
+	}
+	carniceria, err := h.db.Leer(r.Context(), "carnicerias", tienda.Cadena(venta, "carniceriaId"))
 	if err != nil {
 		return rec, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var it struct {
+	sucursal, err := h.db.Leer(r.Context(), "sucursales", tienda.Cadena(venta, "sucursalId"))
+	if err != nil {
+		return rec, err
+	}
+	usuario, err := h.db.Leer(r.Context(), "usuarios", tienda.Cadena(venta, "usuarioId"))
+	if err != nil {
+		return rec, err
+	}
+	if carniceria == nil || sucursal == nil || usuario == nil {
+		return rec, fmt.Errorf("recibo no encontrado")
+	}
+	rec.Consecutivo = tienda.Entero64(venta, "consecutivo")
+	rec.Estado = tienda.Cadena(venta, "estado")
+	rec.Total = tienda.Dinero(venta, "total")
+	rec.Fecha = textoInstante(venta, "creadaEn")
+	rec.Negocio = tienda.Cadena(carniceria, "nombre")
+	rec.NIT = tienda.Cadena(carniceria, "nit")
+	rec.Telefono = tienda.Cadena(carniceria, "telefono")
+	rec.Direccion = tienda.Cadena(carniceria, "direccion")
+	rec.Sucursal = tienda.Cadena(sucursal, "nombre")
+	rec.Formato = tienda.Cadena(sucursal, "formatoImpresion")
+	rec.Cajero = tienda.Cadena(usuario, "nombre")
+
+	for _, item := range tienda.Mapas(venta["items"]) {
+		pid := tienda.UUID(item, "productoId")
+		if pid == uuid.Nil {
+			continue
+		}
+		prod, err := h.db.Leer(r.Context(), "productos", pid.String())
+		if err != nil {
+			return rec, err
+		}
+		if prod == nil {
+			continue
+		}
+		rec.Items = append(rec.Items, struct {
 			Nombre   string
 			Cantidad decimal.Decimal
 			Precio   decimal.Decimal
 			Subtotal decimal.Decimal
-		}
-		if err := rows.Scan(&it.Nombre, &it.Cantidad, &it.Precio, &it.Subtotal); err != nil {
-			return rec, err
-		}
-		rec.Items = append(rec.Items, it)
+		}{
+			Nombre:   tienda.Cadena(prod, "nombre"),
+			Cantidad: tienda.Dinero(item, "cantidad"),
+			Precio:   tienda.Dinero(item, "precioUnitario"),
+			Subtotal: tienda.Dinero(item, "subtotal"),
+		})
 	}
-	return rec, rows.Err()
+	return rec, nil
 }
 
 func (h *Handler) leerConfig() ConfigLocal {

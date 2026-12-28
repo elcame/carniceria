@@ -5,6 +5,7 @@ import { ListadoPersonalComponent } from './listado/listado-personal.component';
 import { Persona, RolPersonal } from './models/persona';
 import { FormularioPagoComponent } from './pagos/formulario-pago.component';
 import { HistorialPagosComponent } from './pagos/historial-pagos.component';
+import { FormularioCuentaComponent } from './cuenta/formulario-cuenta.component';
 import { FormularioRolComponent } from './roles/formulario-rol.component';
 import { ListadoRolesComponent } from './roles/listado-roles.component';
 
@@ -18,13 +19,14 @@ import { ListadoRolesComponent } from './roles/listado-roles.component';
     ListadoRolesComponent,
     FormularioPagoComponent,
     HistorialPagosComponent,
+    FormularioCuentaComponent,
   ],
   template: `
     <section class="page personal" data-tour="pagina-nomina">
       <header class="personal__intro">
         <div>
           <h1>Nómina</h1>
-          <p>Roles a su medida, equipo, cuánto falta para pagar y registro de pagos con comprobante opcional.</p>
+          <p>Roles, cuentas para entrar y los pagos del equipo.</p>
         </div>
         <button type="button" class="btn primario" data-tour="btn-nueva-persona" (click)="abrirPersona()">
           Nueva persona
@@ -43,6 +45,7 @@ import { ListadoRolesComponent } from './roles/listado-roles.component';
           (editar)="abrirPersona($event)"
           (pagar)="abrirPago($event)"
           (historial)="abrirHistorial($event)"
+          (cuenta)="abrirCuenta($event)"
         />
       </div>
 
@@ -90,6 +93,18 @@ import { ListadoRolesComponent } from './roles/listado-roles.component';
         </div>
       }
 
+      @if (personaCuenta(); as p) {
+        <div class="modal-fondo" (click)="cerrarCuenta()" role="presentation">
+          <div class="modal" role="dialog" aria-modal="true" (click)="$event.stopPropagation()">
+            <header class="modal__cabecera">
+              <h2>Crear cuenta</h2>
+              <button type="button" class="cerrar" (click)="cerrarCuenta()" aria-label="Cerrar">×</button>
+            </header>
+            <app-formulario-cuenta [persona]="p" (cerrado)="cerrarCuenta()" (creada)="onCuentaCreada()" />
+          </div>
+        </div>
+      }
+
       @if (personaHistorial(); as p) {
         <div class="modal-fondo" (click)="cerrarHistorial()" role="presentation">
           <div class="modal modal--ancho" role="dialog" aria-modal="true" (click)="$event.stopPropagation()">
@@ -97,7 +112,7 @@ import { ListadoRolesComponent } from './roles/listado-roles.component';
               <h2>Historial de pagos</h2>
               <button type="button" class="cerrar" (click)="cerrarHistorial()" aria-label="Cerrar">×</button>
             </header>
-            <app-historial-pagos [persona]="p" />
+            <app-historial-pagos [persona]="p" (eliminado)="cargar()" />
           </div>
         </div>
       }
@@ -195,6 +210,7 @@ export class PersonalComponent implements OnInit {
   personaEditando = signal<Persona | null>(null);
   personaPago = signal<Persona | null>(null);
   personaHistorial = signal<Persona | null>(null);
+  personaCuenta = signal<Persona | null>(null);
 
   ngOnInit() {
     this.cargar();
@@ -255,11 +271,11 @@ export class PersonalComponent implements OnInit {
 
   cerrarPago() {
     this.personaPago.set(null);
+    this.cargar();
   }
 
   onPagoRegistrado() {
     this.cerrarPago();
-    this.cargar();
   }
 
   abrirHistorial(p: Persona) {
@@ -268,5 +284,18 @@ export class PersonalComponent implements OnInit {
 
   cerrarHistorial() {
     this.personaHistorial.set(null);
+  }
+
+  abrirCuenta(p: Persona) {
+    this.personaCuenta.set(p);
+  }
+
+  cerrarCuenta() {
+    this.personaCuenta.set(null);
+  }
+
+  onCuentaCreada() {
+    this.cerrarCuenta();
+    this.cargar();
   }
 }

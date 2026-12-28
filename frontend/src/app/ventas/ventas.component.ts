@@ -1,179 +1,138 @@
 import { Component, OnInit, inject, signal } from '@angular/core';
-import { FormsModule } from '@angular/forms';
-import { DecimalPipe } from '@angular/common';
 import { ApiService } from '../nucleo/api.service';
-
-interface Existencia {
-  productoId: string;
-  nombre: string;
-  unidad: string;
-  precioVenta: string;
-  cantidad: string;
-}
-
-interface Linea {
-  productoId: string;
-  nombre: string;
-  cantidad: number;
-  precioUnitario: number;
-}
-
-interface Venta {
-  id: string;
-  consecutivo: number;
-  total: string;
-  estado: string;
-  creadaEn: string;
-}
+import { CartasResumenVentasComponent } from './componentes/componente-cartas-resumen/cartas-resumen-ventas.component';
+import { FormularioVentaComponent } from './componentes/componente-formulario-venta/formulario-venta.component';
+import { ListadoVentasComponent } from './componentes/componente-lista/listado-ventas.component';
+import { ProductoVentaOpcion } from './componentes/componente-linea/lineas-venta.component';
+import { CobradoResult, ListadoVentasDia, ResumenVentasDia, Venta } from './models/venta';
 
 @Component({
   selector: 'app-ventas',
   standalone: true,
-  imports: [FormsModule, DecimalPipe],
+  imports: [ListadoVentasComponent, FormularioVentaComponent, CartasResumenVentasComponent],
   template: `
-    <section class="page" data-tour="pagina-ventas">
-      <header>
-        <h1>Ventas del día</h1>
-        <p>Cobro por kilo o unidad, con precio editable y anulación.</p>
+    <section class="page" data-testid="pagina-ventas">
+      <header class="ven__intro">
+        <div>
+          <h1>Ventas del día</h1>
+          <p>Cobro por kilo o unidad, con medios de pago y saldo a cliente.</p>
+        </div>
+        <button type="button" class="btn primario" data-testid="btn-nueva-venta" data-tour="btn-nueva-venta" (click)="modal.set(true)">
+          Nueva venta
+        </button>
       </header>
 
-      <div class="grid">
-        <form class="card-form" (ngSubmit)="agregar()" data-tour="form-venta">
-          <h2>Nueva venta</h2>
-          <label>
-            Producto
-            <select [(ngModel)]="productoId" name="productoId" required data-tour="venta-producto">
-              <option value="">Seleccione</option>
-              @for (p of productos(); track p.productoId) {
-                <option [value]="p.productoId">{{ p.nombre }} ({{ p.cantidad }} {{ p.unidad }})</option>
-              }
-            </select>
-          </label>
-          <label>Cantidad / kg <input type="number" step="0.001" [(ngModel)]="cantidad" name="cantidad" /></label>
-          <label>Precio unitario <input type="number" step="1" [(ngModel)]="precio" name="precio" /></label>
-          <button class="btn" type="submit">Agregar línea</button>
-        </form>
+      <app-cartas-resumen-ventas [resumen]="resumen()" />
 
-        <div>
-          <h2>Ticket</h2>
-          <ul class="lista">
-            @for (l of lineas(); track $index) {
-              <li>
-                {{ l.nombre }} — {{ l.cantidad }} × {{ l.precioUnitario | number: '1.0-0' }}
-                <button type="button" class="link" (click)="quitar($index)">Quitar</button>
-              </li>
-            }
-          </ul>
-          <p class="total">Total: {{ total() | number: '1.0-0' }}</p>
-          <button class="btn primario" type="button" data-tour="btn-cobrar" (click)="cobrar()" [disabled]="!lineas().length">Cobrar e imprimir</button>
-          @if (mensaje()) {
-            <p class="ok">{{ mensaje() }}</p>
-          }
-          @if (error()) {
-            <p class="error">{{ error() }}</p>
-          }
-        </div>
-      </div>
+      @if (error()) {
+        <p class="aviso-error" role="alert">{{ error() }}</p>
+      }
+      @if (mensaje()) {
+        <p class="ok">{{ mensaje() }}</p>
+      }
 
-      <h2>Hoy</h2>
-      <table>
-        <thead>
-          <tr><th>#</th><th>Total</th><th>Estado</th><th></th></tr>
-        </thead>
-        <tbody>
-          @for (v of ventas(); track v.id) {
-            <tr>
-              <td>{{ v.consecutivo }}</td>
-              <td>{{ v.total | number: '1.0-0' }}</td>
-              <td>{{ v.estado }}</td>
-              <td>
-                @if (v.estado === 'vigente') {
-                  <button type="button" class="link" (click)="anular(v.id)">Anular</button>
-                }
-                <button type="button" class="link" (click)="reimprimir(v.id)">Reimprimir</button>
-              </td>
-            </tr>
-          }
-        </tbody>
-      </table>
+      <app-listado-ventas
+        [ventas]="ventas()"
+        (anular)="anular($event)"
+        (reimprimir)="reimprimir($event)"
+      />
+
+      @if (modal()) {
+        <app-formulario-venta
+          [productos]="productos()"
+          (cerrado)="modal.set(false)"
+          (cobrado)="onCobrado($event)"
+        />
+      }
     </section>
   `,
+  styles: [
+    `
+      .ven__intro {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 1rem;
+        flex-wrap: wrap;
+        margin-bottom: 1.25rem;
+      }
+      .ven__intro h1 {
+        margin: 0;
+      }
+      .ven__intro p {
+        margin: 0.4rem 0 0;
+        color: var(--muted);
+        max-width: 38rem;
+      }
+      .aviso-error {
+        margin: 0 0 0.85rem;
+        padding: 0.55rem 0.75rem;
+        border-radius: 10px;
+        border: 1px solid rgba(139, 30, 24, 0.28);
+        background: rgba(139, 30, 24, 0.08);
+        color: #8b1e18;
+        font-size: 0.9rem;
+        font-weight: 600;
+      }
+    `,
+  ],
 })
 export class VentasComponent implements OnInit {
   private readonly api = inject(ApiService);
-  productos = signal<Existencia[]>([]);
-  ventas = signal<Venta[]>([]);
-  lineas = signal<Linea[]>([]);
-  productoId = '';
-  cantidad = 1;
-  precio = 0;
-  mensaje = signal('');
-  error = signal('');
+
+  readonly productos = signal<ProductoVentaOpcion[]>([]);
+  readonly ventas = signal<Venta[]>([]);
+  readonly resumen = signal<ResumenVentasDia | null>(null);
+  readonly modal = signal(false);
+  readonly mensaje = signal('');
+  readonly error = signal('');
 
   ngOnInit() {
     this.cargar();
   }
 
   cargar() {
-    this.api.get<Existencia[]>('/api/existencias').subscribe((p) => this.productos.set(p));
-    this.api.get<Venta[]>('/api/ventas').subscribe((v) => this.ventas.set(v));
+    this.api.get<ProductoVentaOpcion[]>('/api/existencias').subscribe((p) => this.productos.set(p));
+    this.api.get<ListadoVentasDia>('/api/ventas').subscribe({
+      next: (r) => {
+        this.ventas.set(r?.ventas ?? []);
+        this.resumen.set(
+          r?.resumen ?? { efectivo: 0, transferencias: 0, total: 0, cantidadVentas: 0 },
+        );
+      },
+      error: (e) => this.error.set(e.error?.error ?? 'No se pudieron cargar las ventas'),
+    });
   }
 
-  agregar() {
-    const p = this.productos().find((x) => x.productoId === this.productoId);
-    if (!p) return;
-    const precio = this.precio || Number(p.precioVenta);
-    this.lineas.update((xs) => [
-      ...xs,
-      { productoId: p.productoId, nombre: p.nombre, cantidad: this.cantidad, precioUnitario: precio },
-    ]);
-    this.cantidad = 1;
-    this.precio = 0;
-    this.productoId = '';
-  }
-
-  quitar(i: number) {
-    this.lineas.update((xs) => xs.filter((_, idx) => idx !== i));
-  }
-
-  total() {
-    return this.lineas().reduce((acc, l) => acc + l.cantidad * l.precioUnitario, 0);
-  }
-
-  cobrar() {
-    this.error.set('');
-    this.mensaje.set('');
-    this.api
-      .post<{ id: string }>('/api/ventas', {
-        items: this.lineas().map((l) => ({
-          productoId: l.productoId,
-          cantidad: String(l.cantidad),
-          precioUnitario: String(l.precioUnitario),
-        })),
-      })
-      .subscribe({
-        next: (v) => {
-          this.lineas.set([]);
-          this.mensaje.set('Venta registrada');
-          this.api.post(`/api/impresion/imprimir/${v.id}`, {}).subscribe({
-            error: () => this.mensaje.set('Venta ok; revise la impresora en Impresión'),
-          });
-          this.cargar();
-        },
-        error: (e) => this.error.set(e.error?.error ?? 'No se pudo cobrar'),
-      });
+  onCobrado(result: CobradoResult) {
+    this.modal.set(false);
+    if (result.ok) {
+      this.error.set('');
+      this.mensaje.set(result.aviso?.trim() || 'Venta registrada');
+    } else {
+      this.mensaje.set('');
+      this.error.set(
+        result.aviso?.trim() || 'Venta creada; no se registraron los pagos',
+      );
+    }
+    this.cargar();
   }
 
   anular(id: string) {
     const motivo = prompt('Motivo de anulación');
     if (!motivo) return;
+    this.error.set('');
     this.api.post(`/api/ventas/${id}/anular`, { motivo }).subscribe({
-      next: () => this.cargar(),
+      next: () => {
+        this.mensaje.set('');
+        this.cargar();
+      },
       error: (e) => this.error.set(e.error?.error ?? 'No se pudo anular'),
     });
   }
 
   reimprimir(id: string) {
+    this.error.set('');
     this.api.post(`/api/impresion/imprimir/${id}`, {}).subscribe({
       next: () => this.mensaje.set('Reimpreso'),
       error: (e) => this.error.set(e.error?.error ?? 'No se pudo imprimir'),

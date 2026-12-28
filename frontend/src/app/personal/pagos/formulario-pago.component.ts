@@ -12,8 +12,11 @@ import { PagoPersonal, Persona } from '../models/persona';
     <form class="form" (ngSubmit)="guardar()">
       <p class="resumen">
         Pago a <strong>{{ persona().nombre }}</strong>
-        ({{ persona().rolNombre }}). Sugerido:
+        ({{ persona().rolNombre }}) por el periodo
+        <strong>{{ persona().etiquetaProximo || persona().proximoPago }}</strong>.
+        Sugerido:
         {{ persona().montoSugerido | currency: 'COP':'symbol-narrow':'1.0-0' }}.
+        La fecha es el día en que entrega el dinero; no cambia el periodo.
       </p>
       <div class="campos">
         <label class="campo">
@@ -144,6 +147,7 @@ export class FormularioPagoComponent implements OnInit {
         monto: String(this.form.monto),
         fechaPago: this.form.fechaPago,
         nota: this.form.nota.trim(),
+        periodo: this.persona().proximoPago ?? '',
       })
       .subscribe({
         next: (pago) => this.subirSiHay(pago),

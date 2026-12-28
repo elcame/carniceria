@@ -2,6 +2,7 @@ import { Component, OnInit, inject, signal } from '@angular/core';
 import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { FormsModule } from '@angular/forms';
 import { AuthService } from '../nucleo/auth.service';
+import { PermisosService } from '../nucleo/permisos.service';
 import { ApiService } from '../nucleo/api.service';
 import { LogoMonogramaComponent } from '../marca/logo-monograma.component';
 import { TutorialHostComponent } from '../tutorial/tutorial-host.component';
@@ -45,26 +46,43 @@ interface Sucursal {
             </select>
           </span>
         </label>
-        <nav>
-          @if (auth.esDueno()) {
+        <nav [attr.data-acceso]="permisos.listo()">
+          @if (permisos.entrar('sucursales')) {
             <a routerLink="/panel/sucursales" routerLinkActive="activo" data-tour="nav-sucursales">Sucursales</a>
+          }
+          @if (permisos.entrar('nomina')) {
             <a routerLink="/panel/nomina" routerLinkActive="activo" data-tour="nav-nomina">Nómina</a>
+            <a routerLink="/panel/acceso" routerLinkActive="activo">Acceso</a>
+          }
+          @if (permisos.entrar('proveedores')) {
             <a routerLink="/panel/proveedores" routerLinkActive="activo" data-tour="nav-proveedores">Proveedores</a>
           }
-          <a routerLink="/panel/ventas" routerLinkActive="activo" data-tour="nav-ventas">Ventas</a>
-          <a routerLink="/panel/inventario" routerLinkActive="activo" data-tour="nav-inventario">Inventario</a>
-          <a routerLink="/panel/preparacion" routerLinkActive="activo" data-tour="nav-preparacion">Preparación</a>
-          <a routerLink="/panel/clientes" routerLinkActive="activo">Clientes</a>
-          <a routerLink="/panel/gastos" routerLinkActive="activo" data-tour="nav-gastos">Gastos</a>
-          <a routerLink="/panel/impresion" routerLinkActive="activo" data-tour="nav-impresion">Impresión</a>
-          @if (auth.esDueno()) {
-            <a routerLink="/panel/ingreso" routerLinkActive="activo" data-tour="nav-ingreso">Ingreso</a>
+          @if (permisos.entrar('ventas')) {
+            <a routerLink="/panel/ventas" routerLinkActive="activo" data-tour="nav-ventas">Ventas</a>
+          }
+          @if (permisos.entrar('inventario')) {
+            <a routerLink="/panel/inventario" routerLinkActive="activo" data-tour="nav-inventario">Inventario</a>
+          }
+          @if (permisos.entrar('preparacion')) {
+            <a routerLink="/panel/preparacion" routerLinkActive="activo" data-tour="nav-preparacion">Preparación</a>
+          }
+          @if (permisos.entrar('clientes')) {
+            <a routerLink="/panel/clientes" routerLinkActive="activo" data-tour="nav-clientes">Clientes</a>
+          }
+          @if (permisos.entrar('resultado')) {
             <a routerLink="/panel/resultado" routerLinkActive="activo" data-tour="nav-resultado">Resultado</a>
+          }
+          @if (permisos.entrar('auditoria')) {
+            <a routerLink="/panel/auditoria" routerLinkActive="activo" data-tour="nav-auditoria">Auditoría</a>
+          }
+          @if (auth.esDueno()) {
+            <a routerLink="/panel/negocio" routerLinkActive="activo">Negocio</a>
+            <a routerLink="/panel/metodos-pago" routerLinkActive="activo">Métodos de pago</a>
           }
         </nav>
         <div class="aside-acciones">
           <button class="btn ayuda" type="button" data-tour="btn-ayuda" (click)="repetirTour()">
-            Ayuda con Clara
+            Ayuda
           </button>
           <button class="btn" type="button" (click)="salir()">Salir</button>
         </div>
@@ -265,12 +283,14 @@ interface Sucursal {
 })
 export class PanelShellComponent implements OnInit {
   readonly auth = inject(AuthService);
+  readonly permisos = inject(PermisosService);
   private readonly api = inject(ApiService);
   private readonly tutorial = inject(TutorialService);
   sucursales = signal<Sucursal[]>([]);
   sucursalId = signal(this.auth.sesion()?.sucursalActiva ?? '');
 
   ngOnInit() {
+    this.permisos.cargar().subscribe();
     this.api.get<Sucursal[]>('/api/sucursales').subscribe((lista) => {
       this.sucursales.set(lista.filter((s) => s.activa));
       if (!this.sucursalId() && lista.length) {

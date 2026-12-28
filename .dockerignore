@@ -1,0 +1,8 @@
+.git
+frontend
+bin
+data
+*.exe
+.env
+.env.*
+*.md

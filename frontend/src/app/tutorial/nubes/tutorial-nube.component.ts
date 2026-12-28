@@ -56,42 +56,34 @@ type Hueco = { top: number; left: number; width: number; height: number };
         [style.top.px]="paso()?.interactivo ? null : pos().top"
         [style.left.px]="paso()?.interactivo ? null : pos().left"
       >
-        <div class="guia">
-          <div class="avatar" aria-hidden="true">
-            <svg viewBox="0 0 64 64" width="52" height="52" xmlns="http://www.w3.org/2000/svg">
-              <circle cx="32" cy="32" r="32" fill="#F3D6CF" />
-              <ellipse cx="32" cy="38" rx="18" ry="20" fill="#F0C4B0" />
-              <path
-                d="M14 28c2-14 34-14 36 0 1 8-4 14-10 16-4 2-12 2-16 0-6-2-11-8-10-16z"
-                fill="#5C3A2E"
-              />
-              <circle cx="24" cy="34" r="2.2" fill="#3A241C" />
-              <circle cx="40" cy="34" r="2.2" fill="#3A241C" />
-              <path d="M26 42c3 3 9 3 12 0" stroke="#A85A4A" stroke-width="2" fill="none" stroke-linecap="round" />
-              <circle cx="20" cy="38" r="3" fill="#E8A090" opacity="0.55" />
-              <circle cx="44" cy="38" r="3" fill="#E8A090" opacity="0.55" />
-            </svg>
+        <header class="guia">
+          <div class="marca" aria-hidden="true">?</div>
+          <div class="guia__texto">
+            <p class="nombre">Ayuda</p>
+            <p class="rol">DíaNeto</p>
           </div>
-          <div>
-            <p class="nombre">Clara</p>
-            <p class="rol">Su guía en DíaNeto</p>
-          </div>
-        </div>
+          <button type="button" class="cerrar" (click)="saltar.emit()" aria-label="Cerrar ayuda">×</button>
+        </header>
 
+        <div class="progreso" aria-hidden="true">
+          <span [style.width.%]="total() ? (numero() / total()) * 100 : 0"></span>
+        </div>
         <p class="contador" aria-live="polite">Paso {{ numero() }} de {{ total() }}</p>
         <h2 [id]="tituloId">{{ paso()?.titulo }}</h2>
         <p [id]="textoId" class="mensaje">{{ paso()?.texto }}</p>
 
         @if (paso()?.accion && !puedeAvanzar()) {
-          <p class="pista" role="status">Cuando guarde los datos, el botón Sigamos se activa.</p>
+          <p class="pista" role="status">Si lo guarda, Siguiente se activa. Si no, use Saltar paso.</p>
         }
         @if (paso()?.accion && puedeAvanzar()) {
-          <p class="ok" role="status">Listo, ya quedó guardado. Podemos seguir.</p>
+          <p class="ok" role="status">Quedó guardado. Puede seguir.</p>
         }
 
         <div class="acciones">
-          <button type="button" class="btn-sec" (click)="saltar.emit()">Ahora no</button>
           <button type="button" class="btn-sec" (click)="anterior.emit()" [disabled]="numero() <= 1">Atrás</button>
+          @if (numero() < total()) {
+            <button type="button" class="btn-sec" (click)="saltarPaso.emit()">Saltar paso</button>
+          }
           <button
             #siguienteBtn
             type="button"
@@ -99,7 +91,7 @@ type Hueco = { top: number; left: number; width: number; height: number };
             (click)="siguiente.emit()"
             [disabled]="!puedeAvanzar()"
           >
-            {{ numero() >= total() ? 'Gracias, Clara' : 'Sigamos' }}
+            {{ numero() >= total() ? 'Listo' : 'Siguiente' }}
           </button>
         </div>
       </div>
@@ -166,25 +158,66 @@ type Hueco = { top: number; left: number; width: number; height: number };
         align-items: center;
         gap: 0.7rem;
         margin-bottom: 0.75rem;
-        padding-bottom: 0.7rem;
-        border-bottom: 1px solid #ead9d0;
       }
-      .avatar {
+      .guia__texto {
+        min-width: 0;
+        flex: 1;
+      }
+      .marca {
+        width: 2.4rem;
+        height: 2.4rem;
+        border-radius: 999px;
+        display: grid;
+        place-items: center;
+        background: #8b1e18;
+        color: #fff7f2;
+        font-family: 'Fraunces', serif;
+        font-size: 1.35rem;
+        line-height: 1;
         flex-shrink: 0;
-        border-radius: 50%;
-        overflow: hidden;
-        box-shadow: 0 0 0 3px #fff5f0, 0 0 0 5px #e8b4a8;
+      }
+      .cerrar {
+        border: 0;
+        background: transparent;
+        color: #7a5a4e;
+        font-size: 1.45rem;
+        line-height: 1;
+        width: 2rem;
+        height: 2rem;
+        border-radius: 999px;
+        cursor: pointer;
+      }
+      .cerrar:hover {
+        background: rgba(139, 30, 24, 0.08);
+        color: #8b1e18;
+      }
+      .cerrar:focus-visible {
+        outline: 2px solid #c45c52;
+        outline-offset: 2px;
       }
       .nombre {
         margin: 0;
         font-family: 'Fraunces', serif;
-        font-size: 1.05rem;
+        font-size: 1.15rem;
         color: #8b1e18;
       }
       .rol {
-        margin: 0.1rem 0 0;
+        margin: 0.05rem 0 0;
         font-size: 0.82rem;
         color: #7a5a4e;
+      }
+      .progreso {
+        height: 4px;
+        border-radius: 999px;
+        background: #ead9d0;
+        overflow: hidden;
+        margin-bottom: 0.7rem;
+      }
+      .progreso span {
+        display: block;
+        height: 100%;
+        background: #8b1e18;
+        border-radius: inherit;
       }
       .contador {
         margin: 0 0 0.25rem;
@@ -271,6 +304,7 @@ export class TutorialNubeComponent implements AfterViewChecked, OnDestroy {
   readonly puedeAvanzar = input(true);
   readonly siguiente = output<void>();
   readonly anterior = output<void>();
+  readonly saltarPaso = output<void>();
   readonly saltar = output<void>();
 
   readonly dialogo = viewChild<ElementRef<HTMLElement>>('dialogo');

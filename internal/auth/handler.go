@@ -10,17 +10,20 @@ import (
 )
 
 type Handler struct {
-	svc     *Servicio
-	sesiones *plataforma.GestorSesiones
+	svc        *Servicio
+	sesiones   *plataforma.GestorSesiones
+	google     *VerificadorGoogle
 }
 
-func NuevoHandler(svc *Servicio, sesiones *plataforma.GestorSesiones) *Handler {
-	return &Handler{svc: svc, sesiones: sesiones}
+func NuevoHandler(svc *Servicio, sesiones *plataforma.GestorSesiones, google *VerificadorGoogle) *Handler {
+	return &Handler{svc: svc, sesiones: sesiones, google: google}
 }
 
 func (h *Handler) MontarPublicas(r chi.Router) {
 	r.Post("/api/auth/registro", h.registro)
 	r.Post("/api/auth/login", h.login)
+	r.Post("/api/auth/google", h.googleLogin)
+	r.Post("/api/auth/google/registro", h.googleRegistro)
 }
 
 func (h *Handler) MontarPrivadas(r chi.Router) {
@@ -89,6 +92,76 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Handler) googleLogin(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDToken string `json:"idToken"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		plataforma.ErrorJSON(w, http.StatusBadRequest, "json inválido")
+		return
+	}
+	identidad, err := h.google.Verificar(r.Context(), req.IDToken)
+	if err != nil {
+		plataforma.ErrorJSON(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+	u, sucursal, decision, err := h.svc.EntrarGoogle(r.Context(), identidad.Email)
+	if err != nil {
+		plataforma.ErrorJSON(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+	if decision == googleAlta {
+		plataforma.JSON(w, http.StatusOK, map[string]any{
+			"necesitaNegocio": true,
+			"email":           identidad.Email,
+			"nombre":          nombreGoogle(identidad.Nombre, identidad.Email),
+		})
+		return
+	}
+	h.responderSesion(w, u, sucursal, http.StatusOK)
+}
+
+func (h *Handler) googleRegistro(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDToken          string `json:"idToken"`
+		CarniceriaNombre string `json:"carniceriaNombre"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		plataforma.ErrorJSON(w, http.StatusBadRequest, "json inválido")
+		return
+	}
+	identidad, err := h.google.Verificar(r.Context(), req.IDToken)
+	if err != nil {
+		plataforma.ErrorJSON(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+	u, sucursal, err := h.svc.RegistrarGoogle(r.Context(), identidad.Email, identidad.Nombre, req.CarniceriaNombre)
+	if err != nil {
+		plataforma.ErrorJSON(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	h.responderSesion(w, u, sucursal, http.StatusCreated)
+}
+
+func (h *Handler) responderSesion(w http.ResponseWriter, u usuarioFila, sucursal uuid.UUID, codigo int) {
+	csrf, err := h.sesiones.Crear(w, plataforma.Sesion{
+		UsuarioID:      u.ID,
+		CarniceriaID:   u.CarniceriaID,
+		SucursalActiva: sucursal,
+		Rol:            u.Rol,
+		Nombre:         u.Nombre,
+		Email:          u.Email,
+	})
+	if err != nil {
+		plataforma.ErrorJSON(w, http.StatusInternalServerError, "no se pudo crear la sesión")
+		return
+	}
+	plataforma.JSON(w, codigo, SesionVista{
+		UsuarioID: u.ID, CarniceriaID: u.CarniceriaID, SucursalActiva: sucursal,
+		Rol: u.Rol, Nombre: u.Nombre, Email: u.Email, CSRFToken: csrf,
+	})
+}
+
 func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 	h.sesiones.Borrar(w, r)
 	plataforma.JSON(w, http.StatusOK, map[string]string{"ok": "true"})
@@ -109,7 +182,7 @@ func (h *Handler) crearCajero(w http.ResponseWriter, r *http.Request) {
 		plataforma.ErrorJSON(w, http.StatusBadRequest, "json inválido")
 		return
 	}
-	u, err := h.svc.CrearCajero(r.Context(), s.CarniceriaID, req)
+	u, err := h.svc.CrearCajero(r.Context(), s, req)
 	if err != nil {
 		plataforma.ErrorJSON(w, http.StatusBadRequest, err.Error())
 		return
@@ -141,7 +214,7 @@ func (h *Handler) setActivo(w http.ResponseWriter, r *http.Request) {
 		plataforma.ErrorJSON(w, http.StatusBadRequest, "json inválido")
 		return
 	}
-	if err := h.svc.SetActivo(r.Context(), s.CarniceriaID, id, body.Activo); err != nil {
+	if err := h.svc.SetActivo(r.Context(), s, id, body.Activo); err != nil {
 		plataforma.ErrorJSON(w, http.StatusBadRequest, err.Error())
 		return
 	}

@@ -81,6 +81,17 @@ export class TutorialService {
     void this.irAlPaso(this.pasosFiltrados()[prev]);
   }
 
+  saltarPaso() {
+    const next = this.indice() + 1;
+    if (next >= this.pasosFiltrados().length) {
+      this.completar();
+      return;
+    }
+    this.indice.set(next);
+    this.accionOk.set(false);
+    void this.irAlPaso(this.pasosFiltrados()[next]);
+  }
+
   saltar() {
     this.completar();
   }

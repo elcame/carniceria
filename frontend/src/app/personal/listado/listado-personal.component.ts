@@ -35,13 +35,21 @@ import { Persona } from '../models/persona';
             <tbody>
               @for (p of personas(); track p.id) {
                 <tr>
-                  <td class="nombre">{{ p.nombre }}</td>
+                  <td class="nombre">
+                    {{ p.nombre }}
+                    @if (p.email) {
+                      <small>{{ p.email }}</small>
+                    }
+                  </td>
                   <td>{{ p.rolNombre }}</td>
                   <td>{{ p.ganancia | currency: 'COP':'symbol-narrow':'1.0-0' }}</td>
                   <td>
                     <div class="prox">
-                      <span>{{ p.proximoPago || '—' }}</span>
-                      <small>{{ etiquetaFrecuencia(p) }} · {{ p.montoSugerido | currency: 'COP':'symbol-narrow':'1.0-0' }}</small>
+                      <span>{{ p.etiquetaProximo || p.proximoPago || '—' }}</span>
+                      <small>
+                        {{ p.proximoPago || '—' }} · {{ etiquetaFrecuencia(p) }} ·
+                        {{ p.montoSugerido | currency: 'COP':'symbol-narrow':'1.0-0' }}
+                      </small>
                     </div>
                   </td>
                   <td>
@@ -66,8 +74,11 @@ import { Persona } from '../models/persona';
                     >
                       {{ p.pagadoMes ? 'Pagado' : 'Pagarle' }}
                     </button>
-                    <button type="button" class="link" (click)="historial.emit(p)">Historial</button>
-                    <button type="button" class="link link--suave" (click)="editar.emit(p)">Editar</button>
+                    <button type="button" class="btn btn--fila" (click)="historial.emit(p)">Historial</button>
+                    <button type="button" class="btn btn--fila" (click)="editar.emit(p)">Editar</button>
+                    @if (!p.usuarioId) {
+                      <button type="button" class="btn btn--cuenta" (click)="cuenta.emit(p)">Crear cuenta</button>
+                    }
                   </td>
                 </tr>
               }
@@ -150,6 +161,11 @@ import { Persona } from '../models/persona';
       .nombre {
         font-weight: 600;
       }
+      .nombre small {
+        display: block;
+        font-weight: 450;
+        color: var(--muted);
+      }
       .prox {
         display: grid;
         gap: 0.15rem;
@@ -208,8 +224,31 @@ import { Persona } from '../models/persona';
         color: #2f5d3a;
         border-color: #c5d4c8;
       }
-      .link--suave {
-        color: var(--muted);
+      .btn--fila,
+      .btn--cuenta {
+        min-height: 2.2rem;
+        padding: 0.35rem 0.75rem;
+        border-radius: 8px;
+        font-size: 0.88rem;
+        font-weight: 600;
+      }
+      .btn--fila {
+        background: #fff;
+        color: #5a4338;
+        border-color: #cfc0b0;
+      }
+      .btn--fila:hover {
+        border-color: #a8907c;
+        background: #fffaf4;
+      }
+      .btn--cuenta {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #fff7f0;
+      }
+      .btn--cuenta:hover {
+        background: #751812;
+        border-color: #751812;
       }
     `,
   ],
@@ -219,6 +258,7 @@ export class ListadoPersonalComponent {
   readonly editar = output<Persona>();
   readonly pagar = output<Persona>();
   readonly historial = output<Persona>();
+  readonly cuenta = output<Persona>();
 
   etiquetaFrecuencia(p: Persona): string {
     return p.frecuenciaPago === 'quincenal' ? `Quincenal · día ${p.diaPago}` : `Mensual · día ${p.diaPago}`;

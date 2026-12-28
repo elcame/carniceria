@@ -1,35 +1,44 @@
 package inventario
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
+	"time"
 
+	"cloud.google.com/go/firestore"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pc/carniceria/internal/acceso"
+	"github.com/pc/carniceria/internal/auditoria"
 	"github.com/pc/carniceria/internal/plataforma"
 	"github.com/pc/carniceria/internal/sucursales"
+	"github.com/pc/carniceria/internal/tienda"
 	"github.com/shopspring/decimal"
 )
 
 type Producto struct {
 	ID          uuid.UUID       `json:"id"`
+	Numero      int             `json:"numero"`
 	Nombre      string          `json:"nombre"`
 	Categoria   string          `json:"categoria"`
 	Unidad      string          `json:"unidad"`
 	PrecioVenta decimal.Decimal `json:"precioVenta"`
 	Activo      bool            `json:"activo"`
+	Uso         string          `json:"uso"`
 }
 
 type Existencia struct {
 	ProductoID    uuid.UUID        `json:"productoId"`
+	Numero        int              `json:"numero"`
 	Nombre        string           `json:"nombre"`
 	Categoria     string           `json:"categoria"`
 	Unidad        string           `json:"unidad"`
+	Uso           string           `json:"uso"`
 	PrecioVenta   decimal.Decimal  `json:"precioVenta"`
 	Cantidad      decimal.Decimal  `json:"cantidad"`
 	CostoPromedio *decimal.Decimal `json:"costoPromedio,omitempty"`
@@ -50,42 +59,81 @@ type Entrada struct {
 }
 
 type Handler struct {
-	db *pgxpool.Pool
+	db  *tienda.Cliente
+	aud *auditoria.Registrador
 }
 
-func NuevoHandler(db *pgxpool.Pool) *Handler {
-	return &Handler{db: db}
+type errorHTTP struct {
+	codigo  int
+	mensaje string
+}
+
+func (e errorHTTP) Error() string { return e.mensaje }
+
+func CodigoHTTP(err error) (int, string, bool) {
+	var eh errorHTTP
+	if errors.As(err, &eh) {
+		return eh.codigo, eh.mensaje, true
+	}
+	return 0, "", false
+}
+
+func NuevoHandler(db *tienda.Cliente, aud *auditoria.Registrador) *Handler {
+	return &Handler{db: db, aud: aud}
 }
 
 func (h *Handler) Montar(r chi.Router) {
-	r.Get("/api/productos", h.listarProductos)
-	r.With(plataforma.RequiereRol("dueno")).Post("/api/productos", h.crearProducto)
-	r.With(plataforma.RequiereRol("dueno")).Put("/api/productos/{id}", h.actualizarProducto)
-	r.Get("/api/existencias", h.listarExistencias)
-	r.With(plataforma.RequiereRol("dueno")).Post("/api/entradas", h.crearEntrada)
-	r.With(plataforma.RequiereRol("dueno")).Get("/api/entradas/resumen", h.resumenEntradas)
-	r.With(plataforma.RequiereRol("dueno")).Get("/api/entradas", h.listarEntradas)
+	ver := acceso.Entrar(h.db, acceso.Inventario)
+	cambiar := acceso.Modificar(h.db, acceso.Inventario)
+	r.With(ver).Get("/api/productos", h.listarProductos)
+	r.With(cambiar).Post("/api/productos", h.crearProducto)
+	r.With(cambiar).Put("/api/productos/{id}", h.actualizarProducto)
+	r.With(cambiar).Delete("/api/productos/{id}", h.eliminarProducto)
+	r.With(ver).Get("/api/existencias", h.listarExistencias)
+	r.With(cambiar).Post("/api/entradas", h.crearEntrada)
+	r.With(cambiar).Get("/api/entradas/resumen", h.resumenEntradas)
+	r.With(cambiar).Get("/api/entradas", h.listarEntradas)
+}
+
+func productoDe(id uuid.UUID, m map[string]any) Producto {
+	return Producto{
+		ID:          id,
+		Numero:      tienda.Entero(m, "numero"),
+		Nombre:      tienda.Cadena(m, "nombre"),
+		Categoria:   tienda.Cadena(m, "categoria"),
+		Unidad:      tienda.Cadena(m, "unidad"),
+		PrecioVenta: tienda.Dinero(m, "precioVenta"),
+		Activo:      tienda.Bool(m, "activo"),
+		Uso:         tienda.Cadena(m, "uso"),
+	}
+}
+
+func (h *Handler) responderError(w http.ResponseWriter, err error) {
+	var eh errorHTTP
+	if errors.As(err, &eh) {
+		plataforma.ErrorJSON(w, eh.codigo, eh.mensaje)
+		return
+	}
+	plataforma.ErrorJSON(w, http.StatusInternalServerError, err.Error())
 }
 
 func (h *Handler) listarProductos(w http.ResponseWriter, r *http.Request) {
 	s, _ := plataforma.SesionDe(r.Context())
-	rows, err := h.db.Query(r.Context(), `
-		SELECT id, nombre, categoria, unidad, precio_venta, activo
-		FROM productos WHERE carniceria_id=$1 ORDER BY nombre`, s.CarniceriaID)
+	docs, err := h.db.Donde(r.Context(), "productos", "carniceriaId", s.CarniceriaID.String())
 	if err != nil {
 		plataforma.ErrorJSON(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	defer rows.Close()
 	var out []Producto
-	for rows.Next() {
-		var p Producto
-		if err := rows.Scan(&p.ID, &p.Nombre, &p.Categoria, &p.Unidad, &p.PrecioVenta, &p.Activo); err != nil {
-			plataforma.ErrorJSON(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		out = append(out, p)
+	for _, doc := range docs {
+		out = append(out, productoDe(tienda.ID(doc), tienda.Datos(doc)))
 	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Numero != out[j].Numero {
+			return out[i].Numero < out[j].Numero
+		}
+		return out[i].Nombre < out[j].Nombre
+	})
 	plataforma.JSON(w, http.StatusOK, out)
 }
 
@@ -96,24 +144,89 @@ func (h *Handler) crearProducto(w http.ResponseWriter, r *http.Request) {
 		Categoria   string          `json:"categoria"`
 		Unidad      string          `json:"unidad"`
 		PrecioVenta decimal.Decimal `json:"precioVenta"`
+		Uso         string          `json:"uso"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		plataforma.ErrorJSON(w, http.StatusBadRequest, "json inválido")
 		return
 	}
+	if body.Uso == "" {
+		body.Uso = "terminado"
+	}
 	if err := validarProducto(body.Nombre, body.Categoria, body.Unidad, body.PrecioVenta); err != nil {
 		plataforma.ErrorJSON(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := validarUso(body.Uso); err != nil {
+		plataforma.ErrorJSON(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
 	var p Producto
-	err := h.db.QueryRow(r.Context(), `
-		INSERT INTO productos(carniceria_id, nombre, categoria, unidad, precio_venta)
-		VALUES($1,$2,$3,$4,$5)
-		RETURNING id, nombre, categoria, unidad, precio_venta, activo`,
-		s.CarniceriaID, strings.TrimSpace(body.Nombre), body.Categoria, body.Unidad, body.PrecioVenta,
-	).Scan(&p.ID, &p.Nombre, &p.Categoria, &p.Unidad, &p.PrecioVenta, &p.Activo)
+	err := h.db.EnTx(r.Context(), func(ctx context.Context, tx *firestore.Transaction) error {
+		consRef := h.db.Ref("consecutivos", s.CarniceriaID.String())
+		cons, err := tienda.TxLeer(tx, consRef)
+		if err != nil {
+			return err
+		}
+		numero := tienda.Entero(cons, "productoNumero") + 1
+		p = Producto{
+			ID:          uuid.New(),
+			Numero:      numero,
+			Nombre:      strings.TrimSpace(body.Nombre),
+			Categoria:   body.Categoria,
+			Unidad:      body.Unidad,
+			PrecioVenta: body.PrecioVenta,
+			Activo:      true,
+			Uso:         body.Uso,
+		}
+		if cons == nil {
+			if err := tx.Set(consRef, map[string]any{
+				"productoNumero":  numero,
+				"proveedorNumero": 0,
+				"ultimo":          int64(0),
+			}); err != nil {
+				return err
+			}
+		} else if err := tx.Update(consRef, []firestore.Update{
+			{Path: "productoNumero", Value: numero},
+		}); err != nil {
+			return err
+		}
+		if err := tx.Set(h.db.Ref("productos", p.ID.String()), map[string]any{
+			"carniceriaId": s.CarniceriaID.String(),
+			"numero":       p.Numero,
+			"nombre":       p.Nombre,
+			"categoria":    p.Categoria,
+			"unidad":       p.Unidad,
+			"precioVenta":  tienda.Texto(p.PrecioVenta),
+			"activo":       p.Activo,
+			"uso":          p.Uso,
+			"creadoEn":     time.Now(),
+		}); err != nil {
+			return err
+		}
+		ev := auditoria.DesdeSesion(
+			s,
+			auditoria.AccionCrear,
+			auditoria.EntidadProducto,
+			auditoria.IDPtr(p.ID),
+			fmt.Sprintf("%s creó el producto %s (%s)", auditoria.NombreActor(s), p.Nombre, auditoria.FormatearPesos(p.PrecioVenta)),
+			nil,
+			map[string]any{
+				"numero":      p.Numero,
+				"nombre":      p.Nombre,
+				"categoria":   p.Categoria,
+				"unidad":      p.Unidad,
+				"precioVenta": p.PrecioVenta.String(),
+				"activo":      p.Activo,
+				"uso":         etiquetaUso(p.Uso),
+			},
+		)
+		return h.aud.EnTx(ctx, tx, ev)
+	})
 	if err != nil {
-		plataforma.ErrorJSON(w, http.StatusInternalServerError, err.Error())
+		h.responderError(w, err)
 		return
 	}
 	plataforma.JSON(w, http.StatusCreated, p)
@@ -132,6 +245,7 @@ func (h *Handler) actualizarProducto(w http.ResponseWriter, r *http.Request) {
 		Unidad      string          `json:"unidad"`
 		PrecioVenta decimal.Decimal `json:"precioVenta"`
 		Activo      *bool           `json:"activo"`
+		Uso         string          `json:"uso"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		plataforma.ErrorJSON(w, http.StatusBadRequest, "json inválido")
@@ -145,22 +259,131 @@ func (h *Handler) actualizarProducto(w http.ResponseWriter, r *http.Request) {
 	if body.Activo != nil {
 		activo = *body.Activo
 	}
-	var p Producto
-	err = h.db.QueryRow(r.Context(), `
-		UPDATE productos SET nombre=$1, categoria=$2, unidad=$3, precio_venta=$4, activo=$5
-		WHERE id=$6 AND carniceria_id=$7
-		RETURNING id, nombre, categoria, unidad, precio_venta, activo`,
-		strings.TrimSpace(body.Nombre), body.Categoria, body.Unidad, body.PrecioVenta, activo, id, s.CarniceriaID,
-	).Scan(&p.ID, &p.Nombre, &p.Categoria, &p.Unidad, &p.PrecioVenta, &p.Activo)
-	if errors.Is(err, pgx.ErrNoRows) {
-		plataforma.ErrorJSON(w, http.StatusNotFound, "producto no encontrado")
-		return
+	if body.Uso != "" {
+		if err := validarUso(body.Uso); err != nil {
+			plataforma.ErrorJSON(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
+
+	var p Producto
+	err = h.db.EnTx(r.Context(), func(ctx context.Context, tx *firestore.Transaction) error {
+		ref := h.db.Ref("productos", id.String())
+		m, err := tienda.TxLeer(tx, ref)
+		if err != nil {
+			return err
+		}
+		if m == nil || tienda.Cadena(m, "carniceriaId") != s.CarniceriaID.String() {
+			return errorHTTP{http.StatusNotFound, "producto no encontrado"}
+		}
+		prev := productoDe(id, m)
+		uso := prev.Uso
+		if body.Uso != "" {
+			uso = body.Uso
+		}
+		p = Producto{
+			ID:          id,
+			Numero:      prev.Numero,
+			Nombre:      strings.TrimSpace(body.Nombre),
+			Categoria:   body.Categoria,
+			Unidad:      body.Unidad,
+			PrecioVenta: body.PrecioVenta,
+			Activo:      activo,
+			Uso:         uso,
+		}
+		if err := tx.Update(ref, []firestore.Update{
+			{Path: "nombre", Value: p.Nombre},
+			{Path: "categoria", Value: p.Categoria},
+			{Path: "unidad", Value: p.Unidad},
+			{Path: "precioVenta", Value: tienda.Texto(p.PrecioVenta)},
+			{Path: "activo", Value: p.Activo},
+			{Path: "uso", Value: p.Uso},
+		}); err != nil {
+			return err
+		}
+
+		antes := map[string]any{
+			"nombre":      prev.Nombre,
+			"categoria":   prev.Categoria,
+			"unidad":      prev.Unidad,
+			"precioVenta": prev.PrecioVenta,
+			"activo":      prev.Activo,
+			"uso":         etiquetaUso(prev.Uso),
+		}
+		despues := map[string]any{
+			"nombre":      p.Nombre,
+			"categoria":   p.Categoria,
+			"unidad":      p.Unidad,
+			"precioVenta": p.PrecioVenta,
+			"activo":      p.Activo,
+			"uso":         etiquetaUso(p.Uso),
+		}
+		if ant, nvo, hay := auditoria.CamposCambiados(antes, despues); hay {
+			actor := auditoria.NombreActor(s)
+			resumen := fmt.Sprintf("%s modificó el producto %s", actor, p.Nombre)
+			if len(nvo) == 1 {
+				if _, ok := nvo["precioVenta"]; ok {
+					resumen = fmt.Sprintf("%s cambió el precio de %s de %s a %s",
+						actor, p.Nombre, auditoria.FormatearPesos(prev.PrecioVenta), auditoria.FormatearPesos(p.PrecioVenta))
+				} else if _, ok := nvo["activo"]; ok {
+					if p.Activo {
+						resumen = fmt.Sprintf("%s activó el producto %s", actor, p.Nombre)
+					} else {
+						resumen = fmt.Sprintf("%s desactivó el producto %s", actor, p.Nombre)
+					}
+				}
+			}
+			ev := auditoria.DesdeSesion(s, auditoria.AccionModificar, auditoria.EntidadProducto, auditoria.IDPtr(p.ID), resumen, ant, nvo)
+			return h.aud.EnTx(ctx, tx, ev)
+		}
+		return nil
+	})
 	if err != nil {
-		plataforma.ErrorJSON(w, http.StatusInternalServerError, err.Error())
+		h.responderError(w, err)
 		return
 	}
 	plataforma.JSON(w, http.StatusOK, p)
+}
+
+func (h *Handler) eliminarProducto(w http.ResponseWriter, r *http.Request) {
+	s, _ := plataforma.SesionDe(r.Context())
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		plataforma.ErrorJSON(w, http.StatusBadRequest, "id inválido")
+		return
+	}
+	err = h.db.EnTx(r.Context(), func(ctx context.Context, tx *firestore.Transaction) error {
+		ref := h.db.Ref("productos", id.String())
+		m, err := tienda.TxLeer(tx, ref)
+		if err != nil {
+			return err
+		}
+		if m == nil || tienda.Cadena(m, "carniceriaId") != s.CarniceriaID.String() || !tienda.Bool(m, "activo") {
+			return errorHTTP{http.StatusNotFound, "producto no encontrado"}
+		}
+		nombre := tienda.Cadena(m, "nombre")
+		if err := tx.Update(ref, []firestore.Update{
+			{Path: "activo", Value: false},
+		}); err != nil {
+			return err
+		}
+		actor := auditoria.NombreActor(s)
+		ev := auditoria.DesdeSesion(
+			s,
+			auditoria.AccionEliminar,
+			auditoria.EntidadProducto,
+			auditoria.IDPtr(id),
+			fmt.Sprintf("%s eliminó el producto %s del inventario", actor, nombre),
+			map[string]any{"activo": true, "nombre": nombre},
+			map[string]any{"activo": false, "nombre": nombre},
+		)
+		return h.aud.EnTx(ctx, tx, ev)
+	})
+	if err != nil {
+		h.responderError(w, err)
+		return
+	}
+	plataforma.JSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (h *Handler) listarExistencias(w http.ResponseWriter, r *http.Request) {
@@ -178,31 +401,56 @@ func (h *Handler) listarExistencias(w http.ResponseWriter, r *http.Request) {
 		plataforma.ErrorJSON(w, http.StatusForbidden, "sucursal no permitida")
 		return
 	}
-	rows, err := h.db.Query(r.Context(), `
-		SELECT p.id, p.nombre, p.categoria, p.unidad, p.precio_venta,
-		       COALESCE(e.cantidad,0), COALESCE(e.costo_promedio,0)
-		FROM productos p
-		LEFT JOIN existencias e ON e.producto_id=p.id AND e.sucursal_id=$1
-		WHERE p.carniceria_id=$2 AND p.activo=TRUE
-		ORDER BY p.nombre`, sucursalID, s.CarniceriaID)
+	prodDocs, err := h.db.Donde(r.Context(), "productos", "carniceriaId", s.CarniceriaID.String())
 	if err != nil {
 		plataforma.ErrorJSON(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	defer rows.Close()
+	exDocs, err := h.db.Donde(r.Context(), "existencias", "sucursalId", sucursalID.String())
+	if err != nil {
+		plataforma.ErrorJSON(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	existencias := map[uuid.UUID]map[string]any{}
+	for _, doc := range exDocs {
+		m := tienda.Datos(doc)
+		existencias[tienda.UUID(m, "productoId")] = m
+	}
+	verCosto := acceso.Permitido(r.Context(), h.db, s, acceso.Inventario, true)
 	var out []Existencia
-	for rows.Next() {
-		var x Existencia
-		var costo decimal.Decimal
-		if err := rows.Scan(&x.ProductoID, &x.Nombre, &x.Categoria, &x.Unidad, &x.PrecioVenta, &x.Cantidad, &costo); err != nil {
-			plataforma.ErrorJSON(w, http.StatusInternalServerError, err.Error())
-			return
+	for _, doc := range prodDocs {
+		m := tienda.Datos(doc)
+		if !tienda.Bool(m, "activo") {
+			continue
 		}
-		if s.Rol == "dueno" {
-			x.CostoPromedio = &costo
+		p := productoDe(tienda.ID(doc), m)
+		x := Existencia{
+			ProductoID:  p.ID,
+			Numero:      p.Numero,
+			Nombre:      p.Nombre,
+			Categoria:   p.Categoria,
+			Unidad:      p.Unidad,
+			Uso:         p.Uso,
+			PrecioVenta: p.PrecioVenta,
+			Cantidad:    decimal.Zero,
+		}
+		costo := decimal.Zero
+		if em, ok := existencias[p.ID]; ok {
+			x.Cantidad = tienda.Dinero(em, "cantidad")
+			costo = tienda.Dinero(em, "costoPromedio")
+		}
+		if verCosto {
+			c := costo
+			x.CostoPromedio = &c
 		}
 		out = append(out, x)
 	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Numero != out[j].Numero {
+			return out[i].Numero < out[j].Numero
+		}
+		return out[i].Nombre < out[j].Nombre
+	})
 	plataforma.JSON(w, http.StatusOK, out)
 }
 
@@ -229,87 +477,61 @@ func (h *Handler) crearEntrada(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tx, err := h.db.Begin(r.Context())
-	if err != nil {
-		plataforma.ErrorJSON(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	defer tx.Rollback(r.Context())
-
-	var pertenece bool
-	if err := tx.QueryRow(r.Context(), `
-		SELECT EXISTS(SELECT 1 FROM productos WHERE id=$1 AND carniceria_id=$2 AND activo=TRUE)`,
-		body.ProductoID, s.CarniceriaID).Scan(&pertenece); err != nil {
-		plataforma.ErrorJSON(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if !pertenece {
-		plataforma.ErrorJSON(w, http.StatusBadRequest, "producto inválido")
-		return
-	}
-	if body.ProveedorID != nil {
-		var okProv bool
-		if err := tx.QueryRow(r.Context(), `
-			SELECT EXISTS(SELECT 1 FROM proveedores WHERE id=$1 AND carniceria_id=$2 AND activo=TRUE)`,
-			*body.ProveedorID, s.CarniceriaID).Scan(&okProv); err != nil {
-			plataforma.ErrorJSON(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if !okProv {
-			plataforma.ErrorJSON(w, http.StatusBadRequest, "proveedor inválido")
-			return
-		}
-	}
-
-	var cantActual, costoActual decimal.Decimal
-	err = tx.QueryRow(r.Context(), `
-		SELECT cantidad, costo_promedio FROM existencias
-		WHERE sucursal_id=$1 AND producto_id=$2 FOR UPDATE`,
-		body.SucursalID, body.ProductoID,
-	).Scan(&cantActual, &costoActual)
-	if errors.Is(err, pgx.ErrNoRows) {
-		cantActual = decimal.Zero
-		costoActual = decimal.Zero
-		err = nil
-	}
-	if err != nil {
-		plataforma.ErrorJSON(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	nuevaCant := cantActual.Add(body.Cantidad)
-	var nuevoCosto decimal.Decimal
-	if nuevaCant.IsZero() {
-		nuevoCosto = decimal.Zero
-	} else {
-		total := cantActual.Mul(costoActual).Add(body.Cantidad.Mul(body.CostoUnitario))
-		nuevoCosto = total.Div(nuevaCant).Round(4)
-	}
-
-	if _, err := tx.Exec(r.Context(), `
-		INSERT INTO existencias(sucursal_id, producto_id, cantidad, costo_promedio)
-		VALUES($1,$2,$3,$4)
-		ON CONFLICT (sucursal_id, producto_id)
-		DO UPDATE SET cantidad=EXCLUDED.cantidad, costo_promedio=EXCLUDED.costo_promedio`,
-		body.SucursalID, body.ProductoID, nuevaCant, nuevoCosto); err != nil {
-		plataforma.ErrorJSON(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
 	var e Entrada
-	err = tx.QueryRow(r.Context(), `
-		INSERT INTO entradas(carniceria_id, sucursal_id, producto_id, usuario_id, cantidad, costo_unitario, nota, proveedor_id)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8)
-		RETURNING id, sucursal_id, producto_id, proveedor_id, cantidad, costo_unitario, nota, creada_en::text`,
-		s.CarniceriaID, body.SucursalID, body.ProductoID, s.UsuarioID, body.Cantidad, body.CostoUnitario,
-		strings.TrimSpace(body.Nota), body.ProveedorID,
-	).Scan(&e.ID, &e.SucursalID, &e.ProductoID, &e.ProveedorID, &e.Cantidad, &e.CostoUnitario, &e.Nota, &e.CreadaEn)
+	err := h.db.EnTx(r.Context(), func(ctx context.Context, tx *firestore.Transaction) error {
+		res, err := AplicarIngreso(ctx, tx, h.db, s.CarniceriaID, s.UsuarioID, LineaIngreso{
+			SucursalID:    body.SucursalID,
+			ProductoID:    body.ProductoID,
+			ProveedorID:   body.ProveedorID,
+			Cantidad:      body.Cantidad,
+			CostoUnitario: body.CostoUnitario,
+			Nota:          strings.TrimSpace(body.Nota),
+		})
+		if err != nil {
+			return err
+		}
+		e = res.Entrada
+		e.ProductoNombre = res.ProdNombre
+		e.ProveedorNombre = res.ProvNombre
+
+		ev := auditoria.Evento{
+			CarniceriaID: s.CarniceriaID,
+			SucursalID:   auditoria.IDPtr(body.SucursalID),
+			UsuarioID:    s.UsuarioID,
+			Rol:          s.Rol,
+			Accion:       auditoria.AccionCrear,
+			Entidad:      auditoria.EntidadEntrada,
+			EntidadID:    auditoria.IDPtr(e.ID),
+			Resumen: fmt.Sprintf("%s ingresó %s %s de %s",
+				auditoria.NombreActor(s), auditoria.FormatearCantidad(body.Cantidad), res.ProdUnidad, res.ProdNombre),
+			Anterior: map[string]any{
+				"stock":         res.CantActual.String(),
+				"costoPromedio": res.CostoActual.String(),
+			},
+			Nuevo: map[string]any{
+				"producto":      res.ProdNombre,
+				"unidad":        res.ProdUnidad,
+				"cantidad":      body.Cantidad.String(),
+				"costoUnitario": body.CostoUnitario.String(),
+				"proveedor":     res.ProvNombre,
+				"nota":          e.Nota,
+				"stock":         res.NuevaCant.String(),
+				"costoPromedio": res.NuevoCosto.String(),
+				"lineas": []map[string]any{
+					{
+						"producto":      res.ProdNombre,
+						"unidad":        res.ProdUnidad,
+						"cantidad":      body.Cantidad.String(),
+						"stockAnterior": res.CantActual.String(),
+						"stockNuevo":    res.NuevaCant.String(),
+					},
+				},
+			},
+		}
+		return h.aud.EnTx(ctx, tx, ev)
+	})
 	if err != nil {
-		plataforma.ErrorJSON(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		plataforma.ErrorJSON(w, http.StatusInternalServerError, err.Error())
+		h.responderError(w, err)
 		return
 	}
 	plataforma.JSON(w, http.StatusCreated, e)
@@ -319,67 +541,140 @@ func (h *Handler) listarEntradas(w http.ResponseWriter, r *http.Request) {
 	s, _ := plataforma.SesionDe(r.Context())
 	q := r.URL.Query()
 
-	args := []any{s.CarniceriaID}
-	where := "WHERE e.carniceria_id=$1"
-	limit := "LIMIT 100"
-
+	var filtroProveedor *uuid.UUID
 	if pid := q.Get("proveedorId"); pid != "" {
 		id, err := uuid.Parse(pid)
 		if err != nil {
 			plataforma.ErrorJSON(w, http.StatusBadRequest, "proveedor inválido")
 			return
 		}
-		args = append(args, id)
-		where += fmt.Sprintf(" AND e.proveedor_id=$%d", len(args))
+		filtroProveedor = &id
 	}
 
+	limite := 100
+	var desde, hasta time.Time
+	filtrarMes := false
 	if q.Get("año") != "" || q.Get("mes") != "" {
 		año, mes, err := ParseAñoMes(q)
 		if err != nil {
 			plataforma.ErrorJSON(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		desde, hasta, err := RangoMes(año, mes)
+		desde, hasta, err = RangoMes(año, mes)
 		if err != nil {
 			plataforma.ErrorJSON(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		args = append(args, desde)
-		where += fmt.Sprintf(" AND e.creada_en >= $%d", len(args))
-		args = append(args, hasta)
-		where += fmt.Sprintf(" AND e.creada_en < $%d", len(args))
-		limit = "LIMIT 500"
+		filtrarMes = true
+		limite = 500
 	}
 
-	query := fmt.Sprintf(`
-		SELECT e.id, e.sucursal_id, e.producto_id, COALESCE(pr.nombre, ''),
-		       e.proveedor_id, COALESCE(pv.nombre, ''),
-		       e.cantidad, e.costo_unitario, e.nota, e.creada_en::text
-		FROM entradas e
-		JOIN productos pr ON pr.id = e.producto_id
-		LEFT JOIN proveedores pv ON pv.id = e.proveedor_id
-		%s
-		ORDER BY e.creada_en DESC
-		%s`, where, limit)
-
-	rows, err := h.db.Query(r.Context(), query, args...)
+	docs, err := h.db.Donde(r.Context(), "entradas", "carniceriaId", s.CarniceriaID.String())
 	if err != nil {
 		plataforma.ErrorJSON(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	defer rows.Close()
-	out := make([]Entrada, 0)
-	for rows.Next() {
-		var e Entrada
-		if err := rows.Scan(&e.ID, &e.SucursalID, &e.ProductoID, &e.ProductoNombre,
-			&e.ProveedorID, &e.ProveedorNombre, &e.Cantidad, &e.CostoUnitario, &e.Nota, &e.CreadaEn); err != nil {
+
+	type fila struct {
+		e Entrada
+		t time.Time
+	}
+	var filas []fila
+	nombresProd := map[uuid.UUID]string{}
+	existeProd := map[uuid.UUID]bool{}
+	nombresProv := map[uuid.UUID]string{}
+	existeProv := map[uuid.UUID]bool{}
+
+	for _, doc := range docs {
+		m := tienda.Datos(doc)
+		creada := tienda.Fecha(m, "creadaEn")
+		if filtrarMes && (creada.Before(desde) || !creada.Before(hasta)) {
+			continue
+		}
+		provID := tienda.UUIDPtr(m, "proveedorId")
+		if filtroProveedor != nil && (provID == nil || *provID != *filtroProveedor) {
+			continue
+		}
+		prodID := tienda.UUID(m, "productoId")
+		nombreProd, ok, err := h.nombreDoc(r.Context(), "productos", prodID, nombresProd, existeProd)
+		if err != nil {
 			plataforma.ErrorJSON(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		if !ok {
+			continue
+		}
+		nombreProv := ""
+		if provID != nil {
+			n, _, err := h.nombreDoc(r.Context(), "proveedores", *provID, nombresProv, existeProv)
+			if err != nil {
+				plataforma.ErrorJSON(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			nombreProv = n
+		}
+		e := Entrada{
+			ID:              tienda.ID(doc),
+			SucursalID:      tienda.UUID(m, "sucursalId"),
+			ProductoID:      prodID,
+			ProductoNombre:  nombreProd,
+			ProveedorID:     provID,
+			ProveedorNombre: nombreProv,
+			Cantidad:        tienda.Dinero(m, "cantidad"),
+			CostoUnitario:   tienda.Dinero(m, "costoUnitario"),
+			Nota:            tienda.Cadena(m, "nota"),
+			CreadaEn:        tienda.RFC3339(creada),
+		}
 		e.Monto = e.Cantidad.Mul(e.CostoUnitario)
-		out = append(out, e)
+		filas = append(filas, fila{e: e, t: creada})
+	}
+	sort.Slice(filas, func(i, j int) bool {
+		if !filas[i].t.Equal(filas[j].t) {
+			return filas[i].t.After(filas[j].t)
+		}
+		return filas[i].e.ID.String() > filas[j].e.ID.String()
+	})
+	if len(filas) > limite {
+		filas = filas[:limite]
+	}
+	out := make([]Entrada, 0, len(filas))
+	for _, f := range filas {
+		out = append(out, f.e)
 	}
 	plataforma.JSON(w, http.StatusOK, out)
+}
+
+func (h *Handler) nombreDoc(ctx context.Context, col string, id uuid.UUID, nombres map[uuid.UUID]string, existe map[uuid.UUID]bool) (string, bool, error) {
+	if visto, ok := existe[id]; ok {
+		return nombres[id], visto, nil
+	}
+	m, err := h.db.Leer(ctx, col, id.String())
+	if err != nil {
+		return "", false, err
+	}
+	if m == nil {
+		existe[id] = false
+		return "", false, nil
+	}
+	existe[id] = true
+	nombres[id] = tienda.Cadena(m, "nombre")
+	return nombres[id], true, nil
+}
+
+func etiquetaUso(uso string) string {
+	if uso == "preparacion" {
+		return "Preparación"
+	}
+	return "Terminado"
+}
+
+func validarUso(uso string) error {
+	switch uso {
+	case "terminado", "preparacion":
+		return nil
+	default:
+		return errors.New("uso inválido")
+	}
 }
 
 func validarProducto(nombre, categoria, unidad string, precio decimal.Decimal) error {

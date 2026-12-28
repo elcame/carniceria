@@ -1,4 +1,4 @@
-import { Component, input } from '@angular/core';
+import { Component, input, output } from '@angular/core';
 import { Sucursal } from '../models/sucursal';
 
 @Component({
@@ -26,6 +26,7 @@ import { Sucursal } from '../models/sucursal';
                 <th>Impresión</th>
                 <th>Nómina</th>
                 <th>Estado</th>
+                <th>Acciones</th>
               </tr>
             </thead>
             <tbody>
@@ -40,6 +41,10 @@ import { Sucursal } from '../models/sucursal';
                       {{ s.activa ? 'Activa' : 'Inactiva' }}
                     </span>
                   </td>
+                  <td class="acciones">
+                    <button type="button" class="btn" (click)="editar.emit(s)">Editar</button>
+                    <button type="button" class="btn" (click)="eliminar.emit(s)">Eliminar</button>
+                  </td>
                 </tr>
               }
             </tbody>
@@ -50,6 +55,11 @@ import { Sucursal } from '../models/sucursal';
   `,
   styles: [
     `
+      :host {
+        display: block;
+        min-width: 0;
+        height: 100%;
+      }
       .listado {
         background: var(--paper);
         border: 1px solid var(--line);
@@ -57,6 +67,8 @@ import { Sucursal } from '../models/sucursal';
         padding: 1.15rem 1.25rem 1.2rem;
         box-shadow: 0 10px 28px rgba(26, 12, 9, 0.04);
         min-width: 0;
+        height: 100%;
+        box-sizing: border-box;
       }
       .listado__cabecera {
         display: flex;
@@ -115,19 +127,31 @@ import { Sucursal } from '../models/sucursal';
         text-align: left;
       }
       th:nth-child(1) {
-        width: 22%;
+        width: 18%;
       }
       th:nth-child(2) {
-        width: 28%;
+        width: 22%;
       }
       th:nth-child(3) {
-        width: 18%;
-      }
-      th:nth-child(4) {
         width: 14%;
       }
+      th:nth-child(4) {
+        width: 12%;
+      }
       th:nth-child(5) {
-        width: 18%;
+        width: 12%;
+      }
+      th:nth-child(6) {
+        width: 22%;
+      }
+      .acciones {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.4rem;
+      }
+      .acciones .btn {
+        min-height: 2.1rem;
+        padding: 0.3rem 0.65rem;
       }
       td {
         padding: 1rem 0.65rem;
@@ -167,6 +191,8 @@ import { Sucursal } from '../models/sucursal';
 export class ListadoSucursalesComponent {
   readonly sucursales = input<Sucursal[]>([]);
   readonly personalPorSucursal = input<Record<string, number>>({});
+  readonly editar = output<Sucursal>();
+  readonly eliminar = output<Sucursal>();
 
   etiquetaFormato(formato: string): string {
     switch (formato) {

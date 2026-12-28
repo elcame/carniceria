@@ -1,166 +1,143 @@
-import { Component, OnInit, computed, inject, signal } from '@angular/core';
-import { FormsModule } from '@angular/forms';
-import { DecimalPipe } from '@angular/common';
+import { Component, OnInit, inject, signal } from '@angular/core';
 import { ApiService } from '../nucleo/api.service';
-import { AuthService } from '../nucleo/auth.service';
-
-interface Existencia {
-  productoId: string;
-  nombre: string;
-  cantidad: string;
-  costoPromedio?: string;
-}
+import { ConfirmacionEliminarPreparacionComponent } from './componentes/componente-confirmacion-eliminar/confirmacion-eliminar-preparacion.component';
+import { FormularioPreparacionComponent } from './componentes/componente-formulario/formulario-preparacion.component';
+import { ListadoPreparacionesComponent } from './componentes/componente-lista/listado-preparaciones.component';
+import { ExistenciaPreparacion, Preparacion, PreparacionDetalle } from './models/preparacion';
 
 @Component({
   selector: 'app-preparacion',
   standalone: true,
-  imports: [FormsModule, DecimalPipe],
+  imports: [ListadoPreparacionesComponent, FormularioPreparacionComponent, ConfirmacionEliminarPreparacionComponent],
   template: `
     <section class="page" data-tour="pagina-preparacion">
-      <header>
-        <h1>Preparación</h1>
-        <p>Molida, relajada y otras. La merma queda registrada y el dueño ve el precio sugerido.</p>
+      <header class="prep__intro">
+        <div>
+          <h1>Preparación</h1>
+          <p>Molida, relajada y otras. Cada producto muestra su porcentaje y la merma queda registrada.</p>
+        </div>
+        <button type="button" class="btn primario" (click)="nueva()">Nueva preparación</button>
       </header>
 
-      <form class="card-form" (ngSubmit)="guardar()" data-tour="form-preparacion">
-        <h2>Insumos</h2>
-        <label>
-          Corte
-          <select [(ngModel)]="insumoProducto" name="insumoProducto">
-            <option value="">Seleccione</option>
-            @for (p of productos(); track p.productoId) {
-              <option [value]="p.productoId">{{ p.nombre }} ({{ p.cantidad }})</option>
-            }
-          </select>
-        </label>
-        <label>Peso que entra <input type="number" step="0.001" [(ngModel)]="insumoPeso" name="insumoPeso" /></label>
-        <button class="btn" type="button" (click)="addInsumo()">Agregar insumo</button>
-        <ul>
-          @for (i of insumos(); track $index) {
-            <li>{{ nombre(i.productoId) }} — {{ i.peso }} kg</li>
-          }
-        </ul>
+      @if (error()) {
+        <p class="aviso-error" role="alert">{{ error() }}</p>
+      }
 
-        <h2>Resultado</h2>
-        <label>
-          <input type="checkbox" [(ngModel)]="crearNuevo" name="crearNuevo" /> Crear producto nuevo
-        </label>
-        @if (crearNuevo) {
-          <label>Nombre <input [(ngModel)]="nuevoNombre" name="nuevoNombre" placeholder="Carne molida" /></label>
-          <label>Precio de venta <input type="number" [(ngModel)]="nuevoPrecio" name="nuevoPrecio" /></label>
-        } @else {
-          <label>
-            Producto existente
-            <select [(ngModel)]="productoResultadoId" name="productoResultadoId">
-              <option value="">Seleccione</option>
-              @for (p of productos(); track p.productoId) {
-                <option [value]="p.productoId">{{ p.nombre }}</option>
-              }
-            </select>
-          </label>
-          <label>
-            <input type="checkbox" [(ngModel)]="actualizarPrecio" name="actualizarPrecio" /> Actualizar precio de venta
-          </label>
-          @if (actualizarPrecio) {
-            <label>Nuevo precio <input type="number" [(ngModel)]="precioVenta" name="precioVenta" /></label>
-          }
-        }
-        <label>Peso que sale <input type="number" step="0.001" [(ngModel)]="pesoResultado" name="pesoResultado" /></label>
-        @if (auth.esDueno() && sugerido() !== null) {
-          <p class="ok">Precio sugerido (solo carne): {{ sugerido() | number: '1.0-0' }} / kg</p>
-        }
-        <p>Merma estimada: {{ merma() | number: '1.3-3' }} kg</p>
-        @if (error()) { <p class="error">{{ error() }}</p> }
-        <button class="btn primario" type="submit">Registrar preparación</button>
-      </form>
+      <app-listado-preparaciones
+        [preparaciones]="historial()"
+        (editar)="editar($event)"
+        (eliminar)="aEliminar.set($event)"
+      />
 
-      <h2>Del día / recientes</h2>
-      <table>
-        <thead><tr><th>Resultado</th><th>Peso</th><th>Merma</th>@if (auth.esDueno()) { <th>Sugerido</th> }</tr></thead>
-        <tbody>
-          @for (p of historial(); track p.id) {
-            <tr>
-              <td>{{ p.productoResultadoId }}</td>
-              <td>{{ p.pesoResultado }}</td>
-              <td>{{ p.mermaKg }}</td>
-              @if (auth.esDueno()) { <td>{{ p.costoSugerido | number: '1.0-0' }}</td> }
-            </tr>
-          }
-        </tbody>
-      </table>
+      @if (modal()) {
+        <app-formulario-preparacion
+          [productos]="productos()"
+          [edicion]="editando()"
+          (cerrado)="cerrar()"
+          (guardado)="onGuardado()"
+        />
+      }
+
+      @if (aEliminar(); as prep) {
+        <app-confirmacion-eliminar-preparacion
+          [preparacion]="prep"
+          (cancelado)="aEliminar.set(null)"
+          (eliminado)="onEliminado()"
+        />
+      }
     </section>
   `,
+  styles: [
+    `
+      .prep__intro {
+        display: flex;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 1rem 1.5rem;
+        flex-wrap: wrap;
+        margin-bottom: 1.1rem;
+      }
+      .prep__intro h1 {
+        margin: 0;
+        font-size: clamp(1.75rem, 2.2vw, 2.1rem);
+      }
+      .prep__intro p {
+        margin: 0.45rem 0 0;
+        color: var(--muted);
+        max-width: 40rem;
+        line-height: 1.45;
+      }
+      .prep__intro .btn {
+        min-height: 2.65rem;
+        padding: 0.65rem 1.15rem;
+        border-radius: 10px;
+        font-weight: 600;
+      }
+      .aviso-error {
+        margin: 0 0 0.9rem;
+        padding: 0.7rem 0.85rem;
+        border-radius: 10px;
+        border: 1px solid rgba(139, 30, 24, 0.28);
+        background: rgba(139, 30, 24, 0.08);
+        color: #8b1e18;
+        font-weight: 600;
+      }
+    `,
+  ],
 })
 export class PreparacionComponent implements OnInit {
-  readonly auth = inject(AuthService);
   private readonly api = inject(ApiService);
-  productos = signal<Existencia[]>([]);
-  historial = signal<any[]>([]);
-  insumos = signal<{ productoId: string; peso: number }[]>([]);
-  insumoProducto = '';
-  insumoPeso = 0;
-  crearNuevo = false;
-  nuevoNombre = '';
-  nuevoPrecio = 0;
-  productoResultadoId = '';
-  actualizarPrecio = false;
-  precioVenta = 0;
-  pesoResultado = 0;
+  productos = signal<ExistenciaPreparacion[]>([]);
+  historial = signal<Preparacion[]>([]);
+  modal = signal(false);
+  editando = signal<PreparacionDetalle | null>(null);
+  aEliminar = signal<Preparacion | null>(null);
   error = signal('');
 
-  merma = computed(() => {
-    const entra = this.insumos().reduce((a, i) => a + i.peso, 0);
-    return Math.max(0, entra - this.pesoResultado);
-  });
-
-  sugerido = computed(() => {
-    if (!this.auth.esDueno() || this.pesoResultado <= 0) return null;
-    let costo = 0;
-    for (const i of this.insumos()) {
-      const p = this.productos().find((x) => x.productoId === i.productoId);
-      costo += i.peso * Number(p?.costoPromedio ?? 0);
-    }
-    return costo / this.pesoResultado;
-  });
-
   ngOnInit() {
-    this.api.get<Existencia[]>('/api/existencias').subscribe((p) => this.productos.set(p));
-    this.api.get<any[]>('/api/preparaciones').subscribe((h) => this.historial.set(h));
+    this.cargar();
   }
 
-  nombre(id: string) {
-    return this.productos().find((p) => p.productoId === id)?.nombre ?? id;
-  }
-
-  addInsumo() {
-    if (!this.insumoProducto || this.insumoPeso <= 0) return;
-    this.insumos.update((xs) => [...xs, { productoId: this.insumoProducto, peso: this.insumoPeso }]);
-    this.insumoProducto = '';
-    this.insumoPeso = 0;
-  }
-
-  guardar() {
-    this.error.set('');
-    const body: any = {
-      insumos: this.insumos().map((i) => ({ productoId: i.productoId, peso: String(i.peso) })),
-      pesoResultado: String(this.pesoResultado),
-      precioVenta: String(this.precioVenta || this.nuevoPrecio),
-      actualizarPrecioVenta: this.actualizarPrecio,
-    };
-    if (this.crearNuevo) {
-      body.nuevoProductoNombre = this.nuevoNombre;
-      body.nuevoProductoPrecio = String(this.nuevoPrecio);
-    } else {
-      body.productoResultadoId = this.productoResultadoId;
-    }
-    this.api.post('/api/preparaciones', body).subscribe({
-      next: () => {
-        this.insumos.set([]);
-        this.pesoResultado = 0;
-        this.api.get<any[]>('/api/preparaciones').subscribe((h) => this.historial.set(h));
-        this.api.get<Existencia[]>('/api/existencias').subscribe((p) => this.productos.set(p));
-      },
-      error: (e) => this.error.set(e.error?.error ?? 'No se pudo guardar'),
+  cargar() {
+    this.api.get<ExistenciaPreparacion[]>('/api/existencias').subscribe({
+      next: (p) => this.productos.set(p ?? []),
+      error: () => this.productos.set([]),
     });
+    this.api.get<Preparacion[]>('/api/preparaciones').subscribe({
+      next: (h) => this.historial.set(h ?? []),
+      error: () => this.historial.set([]),
+    });
+  }
+
+  nueva() {
+    this.error.set('');
+    this.editando.set(null);
+    this.modal.set(true);
+  }
+
+  editar(p: Preparacion) {
+    this.error.set('');
+    this.api.get<PreparacionDetalle>(`/api/preparaciones/${p.id}`).subscribe({
+      next: (d) => {
+        this.editando.set(d);
+        this.modal.set(true);
+      },
+      error: (e) => this.error.set(e?.error?.error ?? 'No se pudo abrir la preparación'),
+    });
+  }
+
+  cerrar() {
+    this.modal.set(false);
+    this.editando.set(null);
+  }
+
+  onGuardado() {
+    this.cerrar();
+    this.cargar();
+  }
+
+  onEliminado() {
+    this.aEliminar.set(null);
+    this.cargar();
   }
 }

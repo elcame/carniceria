@@ -7,9 +7,9 @@ export interface TutorialPaso {
   ancla?: string;
   ruta?: string;
   rol: TutorialRol;
-  /** Permite usar el formulario/menú debajo de Clara */
+  /** Deja usar el menú o el formulario detrás de la ayuda */
   interactivo?: boolean;
-  /** Id de acción que desbloquea "Sigamos" al guardar */
+  /** Id de acción que desbloquea Siguiente al guardar */
   accion?: string;
 }
 

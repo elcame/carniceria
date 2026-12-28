@@ -12,11 +12,16 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/joho/godotenv"
+	"github.com/pc/carniceria/internal/archivos"
+	"github.com/pc/carniceria/internal/auditoria"
 	"github.com/pc/carniceria/internal/auth"
 	"github.com/pc/carniceria/internal/clientes"
+	"github.com/pc/carniceria/internal/compras"
 	"github.com/pc/carniceria/internal/gastos"
 	"github.com/pc/carniceria/internal/impresion"
 	"github.com/pc/carniceria/internal/inventario"
+	"github.com/pc/carniceria/internal/metodospago"
+	"github.com/pc/carniceria/internal/negocio"
 	"github.com/pc/carniceria/internal/personal"
 	"github.com/pc/carniceria/internal/plataforma"
 	"github.com/pc/carniceria/internal/preparacion"
@@ -24,6 +29,7 @@ import (
 	"github.com/pc/carniceria/internal/recibos"
 	"github.com/pc/carniceria/internal/resultado"
 	"github.com/pc/carniceria/internal/sucursales"
+	"github.com/pc/carniceria/internal/tienda"
 	"github.com/pc/carniceria/internal/ventas"
 )
 
@@ -32,33 +38,41 @@ func main() {
 	cfg := plataforma.CargarConfig()
 	ctx := context.Background()
 
-	pool, err := plataforma.ConectarDB(ctx, cfg.DatabaseURL)
+	db, err := tienda.Abrir(ctx, cfg.FirestoreProject, cfg.FirestoreDatabase)
 	if err != nil {
-		log.Fatalf("base de datos: %v", err)
+		log.Fatalf("firestore: %v", err)
 	}
-	defer pool.Close()
+	defer db.Cerrar()
 
-	if err := plataforma.Migrar(ctx, pool, "migrations"); err != nil {
-		log.Fatalf("migraciones: %v", err)
-	}
-
-	sesiones := plataforma.NuevoGestorSesiones(cfg.SessionSecret)
-	authRepo := auth.NuevoRepositorio(pool)
+	sesiones := plataforma.NuevoGestorSesiones(cfg.SessionSecret, db)
+	audReg := auditoria.NuevoRegistrador(db)
+	audH := auditoria.NuevoHandler(db)
+	authRepo := auth.NuevoRepositorio(db, audReg)
 	authSvc := auth.NuevoServicio(authRepo)
-	authH := auth.NuevoHandler(authSvc, sesiones)
-	sucH := sucursales.NuevoHandler(pool, sesiones)
-	invH := inventario.NuevoHandler(pool)
-	provH := proveedores.NuevoHandler(pool)
-	prepH := preparacion.NuevoHandler(pool)
-	venH := ventas.NuevoHandler(pool)
-	cliH := clientes.NuevoHandler(pool)
-	gasH := gastos.NuevoHandler(pool)
-	resH := resultado.NuevoHandler(pool)
-	recH := recibos.NuevoHandler(pool)
-	impH := impresion.NuevoHandler(pool, cfg.ImpresionConfigDir)
-	uploadsPersonal := filepath.Join("data", "uploads", "personal")
-	_ = os.MkdirAll(uploadsPersonal, 0o755)
-	perH := personal.NuevoHandler(pool, uploadsPersonal)
+	googleAuth, err := auth.NuevoVerificadorGoogle(ctx, cfg.FirestoreProject)
+	if err != nil {
+		log.Fatalf("google: %v", err)
+	}
+	authH := auth.NuevoHandler(authSvc, sesiones, googleAuth)
+	negH := negocio.NuevoHandler(db, audReg)
+	sucH := sucursales.NuevoHandler(db, sesiones, audReg)
+	invH := inventario.NuevoHandler(db, audReg)
+	provH := proveedores.NuevoHandler(db, audReg)
+	metH := metodospago.NuevoHandler(db, audReg)
+	compH := compras.NuevoHandler(db, audReg, metH)
+	prepH := preparacion.NuevoHandler(db, audReg)
+	venH := ventas.NuevoHandler(db, audReg)
+	cliH := clientes.NuevoHandler(db, audReg)
+	gasH := gastos.NuevoHandler(db, audReg)
+	resH := resultado.NuevoHandler(db)
+	recH := recibos.NuevoHandler(db)
+	impH := impresion.NuevoHandler(db, cfg.ImpresionConfigDir)
+	almacen, err := archivos.Abrir(ctx, cfg.StorageBucket)
+	if err != nil {
+		log.Fatalf("storage: %v", err)
+	}
+	defer almacen.Cerrar()
+	perH := personal.NuevoHandler(db, almacen, audReg)
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
@@ -81,6 +95,8 @@ func main() {
 		sucH.Montar(pr)
 		invH.Montar(pr)
 		provH.Montar(pr)
+		metH.Montar(pr)
+		compH.Montar(pr)
 		prepH.Montar(pr)
 		venH.Montar(pr)
 		cliH.Montar(pr)
@@ -89,6 +105,8 @@ func main() {
 		recH.Montar(pr)
 		impH.Montar(pr)
 		perH.Montar(pr)
+		audH.Montar(pr)
+		negH.Montar(pr)
 	})
 
 	servirFrontend(r, cfg.StaticDir)

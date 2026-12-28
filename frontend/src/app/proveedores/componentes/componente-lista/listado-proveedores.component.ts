@@ -1,3 +1,4 @@
+import { CurrencyPipe } from '@angular/common';
 import { Component, input, output, signal } from '@angular/core';
 import { Proveedor } from '../../models/proveedor';
 import { HistorialComprasComponent } from '../componente-historial-compras/historial-compras.component';
@@ -5,7 +6,7 @@ import { HistorialComprasComponent } from '../componente-historial-compras/histo
 @Component({
   selector: 'app-listado-proveedores',
   standalone: true,
-  imports: [HistorialComprasComponent],
+  imports: [HistorialComprasComponent, CurrencyPipe],
   template: `
     <div class="listado" data-tour="tabla-proveedores">
       <div class="listado__cabecera">
@@ -29,7 +30,8 @@ import { HistorialComprasComponent } from '../componente-historial-compras/histo
                 <th>Teléfono</th>
                 <th>Contacto</th>
                 <th>Estado</th>
-                <th></th>
+                <th>Saldo</th>
+                <th>Acciones</th>
               </tr>
             </thead>
             <tbody>
@@ -46,7 +48,12 @@ import { HistorialComprasComponent } from '../componente-historial-compras/histo
                       {{ expandidoId() === p.id ? '▾' : '▸' }}
                     </button>
                   </td>
-                  <td class="nombre">{{ p.nombre }}</td>
+                  <td class="nombre">
+                    <div class="nombre-celda">
+                      <span>{{ p.nombre }}</span>
+                      <span class="codigo">#{{ p.numero }}</span>
+                    </div>
+                  </td>
                   <td>{{ p.nit || '—' }}</td>
                   <td>{{ p.telefono || '—' }}</td>
                   <td>{{ p.contacto || '—' }}</td>
@@ -55,16 +62,23 @@ import { HistorialComprasComponent } from '../componente-historial-compras/histo
                       {{ p.activo ? 'Activo' : 'Inactivo' }}
                     </span>
                   </td>
+                  <td>{{ saldo(p) | currency: 'COP' : 'symbol-narrow' : '1.0-0' }}</td>
                   <td class="acciones-celda">
-                    <button type="button" class="link" (click)="editar.emit(p)">Editar</button>
                     @if (p.activo) {
-                      <button type="button" class="link link--suave" (click)="desactivar.emit(p)">Desactivar</button>
+                      <button type="button" class="btn primario" (click)="comprar.emit(p)">Comprar</button>
+                    }
+                    <button type="button" class="btn" (click)="editar.emit(p)">Editar</button>
+                    @if (saldo(p) > 0) {
+                      <button type="button" class="btn" (click)="pagar.emit(p)">Pagar</button>
+                    }
+                    @if (p.activo) {
+                      <button type="button" class="btn" (click)="desactivar.emit(p)">Desactivar</button>
                     }
                   </td>
                 </tr>
                 @if (expandidoId() === p.id) {
                   <tr class="fila-historial">
-                    <td colspan="7">
+                    <td colspan="8">
                       <app-historial-compras [proveedorId]="p.id" [anio]="anio()" [mes]="mes()" />
                     </td>
                   </tr>
@@ -195,12 +209,25 @@ import { HistorialComprasComponent } from '../componente-historial-compras/histo
       }
       .acciones-celda {
         display: flex;
-        gap: 0.75rem;
+        flex-wrap: wrap;
+        gap: 0.4rem;
         justify-content: flex-end;
-        white-space: nowrap;
       }
-      .link--suave {
+      .acciones-celda .btn {
+        min-height: 2.1rem;
+        padding: 0.3rem 0.65rem;
+      }
+      .nombre-celda {
+        display: flex;
+        flex-direction: column;
+        gap: 0.12rem;
+      }
+      .codigo {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 0.75rem;
         color: var(--muted);
+        letter-spacing: 0.02em;
+        font-weight: 500;
       }
     `,
   ],
@@ -212,6 +239,12 @@ export class ListadoProveedoresComponent {
   readonly mes = input(new Date().getMonth() + 1);
   readonly editar = output<Proveedor>();
   readonly desactivar = output<Proveedor>();
+  readonly comprar = output<Proveedor>();
+  readonly pagar = output<Proveedor>();
+
+  saldo(p: Proveedor) {
+    return Number(p.saldo ?? 0);
+  }
 
   readonly expandidoId = signal<string | null>(null);
 

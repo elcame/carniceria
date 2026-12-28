@@ -21,11 +21,14 @@ export interface Persona {
   frecuenciaPago: FrecuenciaPago;
   activo: boolean;
   proximoPago?: string | null;
+  etiquetaProximo?: string;
   diasParaPago: number;
   estadoPago: EstadoPago;
   montoSugerido: string | number;
   ultimoPago?: string | null;
   pagadoMes: boolean;
+  usuarioId?: string;
+  email?: string;
 }
 
 export interface PagoPersonal {

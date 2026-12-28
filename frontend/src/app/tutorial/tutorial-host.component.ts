@@ -15,6 +15,7 @@ import { TutorialNubeComponent } from './nubes/tutorial-nube.component';
         [puedeAvanzar]="tutorial.puedeAvanzar()"
         (siguiente)="tutorial.siguiente()"
         (anterior)="tutorial.anterior()"
+        (saltarPaso)="tutorial.saltarPaso()"
         (saltar)="tutorial.saltar()"
       />
     }

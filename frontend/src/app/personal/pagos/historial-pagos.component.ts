@@ -1,12 +1,13 @@
 import { CurrencyPipe } from '@angular/common';
-import { Component, OnInit, inject, input, signal } from '@angular/core';
+import { Component, OnInit, inject, input, output, signal } from '@angular/core';
 import { ApiService } from '../../nucleo/api.service';
 import { PagoPersonal, Persona } from '../models/persona';
+import { ConfirmacionEliminarPagoComponent } from './confirmacion-eliminar/confirmacion-eliminar-pago.component';
 
 @Component({
   selector: 'app-historial-pagos',
   standalone: true,
-  imports: [CurrencyPipe],
+  imports: [CurrencyPipe, ConfirmacionEliminarPagoComponent],
   template: `
     <div class="hist">
       <p class="intro">Historial de {{ persona().nombre }}</p>
@@ -25,14 +26,25 @@ import { PagoPersonal, Persona } from '../models/persona';
                   <em>{{ p.nota }}</em>
                 }
               </div>
-              @if (p.tieneDocumento) {
-                <a class="link" [href]="'/api/personal/pagos/' + p.id + '/documento'" target="_blank" rel="noopener">
-                  Ver
-                </a>
-              }
+              <div class="acciones">
+                @if (p.tieneDocumento) {
+                  <a class="link" [href]="'/api/personal/pagos/' + p.id + '/documento'" target="_blank" rel="noopener">
+                    Ver
+                  </a>
+                }
+                <button type="button" class="link" (click)="pedirEliminar(p)">Eliminar</button>
+              </div>
             </li>
           }
         </ul>
+      }
+      @if (pagoAEliminar(); as pago) {
+        <app-confirmacion-eliminar-pago
+          [persona]="persona()"
+          [pago]="pago"
+          (cancelado)="pagoAEliminar.set(null)"
+          (eliminado)="onEliminado()"
+        />
       }
     </div>
   `,
@@ -77,14 +89,25 @@ import { PagoPersonal, Persona } from '../models/persona';
         font-size: 0.85rem;
         color: #5a4338;
       }
+      .acciones {
+        display: flex;
+        gap: 0.75rem;
+        align-items: center;
+        flex-shrink: 0;
+      }
+      .acciones .link:disabled {
+        opacity: 0.6;
+      }
     `,
   ],
 })
 export class HistorialPagosComponent implements OnInit {
   private readonly api = inject(ApiService);
   readonly persona = input.required<Persona>();
+  readonly eliminado = output<void>();
   pagos = signal<PagoPersonal[]>([]);
   cargando = signal(true);
+  pagoAEliminar = signal<PagoPersonal | null>(null);
 
   ngOnInit() {
     this.api.get<PagoPersonal[]>(`/api/personal/${this.persona().id}/pagos`).subscribe({
@@ -97,5 +120,17 @@ export class HistorialPagosComponent implements OnInit {
         this.cargando.set(false);
       },
     });
+  }
+
+  pedirEliminar(p: PagoPersonal) {
+    this.pagoAEliminar.set(p);
+  }
+
+  onEliminado() {
+    const id = this.pagoAEliminar()?.id;
+    this.pagoAEliminar.set(null);
+    if (!id) return;
+    this.pagos.update((lista) => lista.filter((x) => x.id !== id));
+    this.eliminado.emit();
   }
 }

@@ -1,4 +1,4 @@
-import { Component, inject, input, output, signal } from '@angular/core';
+import { Component, effect, inject, input, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ApiService } from '../../nucleo/api.service';
 import { Sucursal } from '../models/sucursal';
@@ -16,7 +16,7 @@ import { Sucursal } from '../models/sucursal';
     >
       <header class="form-suc__cabecera">
         @if (!plano()) {
-          <h2>Nueva sucursal</h2>
+          <h2>{{ sucursal() ? 'Editar sucursal' : 'Nueva sucursal' }}</h2>
         }
         <p>Nombre obligatorio. La dirección ayuda a distinguir el local.</p>
       </header>
@@ -37,12 +37,27 @@ import { Sucursal } from '../models/sucursal';
         <input [(ngModel)]="form.direccion" name="direccion" placeholder="Opcional" />
       </label>
 
+      @if (sucursal(); as actual) {
+        <label class="campo">
+          <span>Impresión</span>
+          <select [(ngModel)]="form.formatoImpresion" name="formatoImpresion">
+            <option value="ticket80">Ticket 80 mm</option>
+            <option value="ticket58">Ticket 58 mm</option>
+            <option value="carta">Carta</option>
+          </select>
+        </label>
+        <label class="campo campo--linea">
+          <input type="checkbox" [(ngModel)]="form.activa" name="activa" />
+          <span>Sucursal activa</span>
+        </label>
+      }
+
       @if (error()) {
         <p class="aviso-error" role="alert">{{ error() }}</p>
       }
 
       <button class="btn primario" type="submit" [disabled]="guardando()" data-tour="suc-guardar">
-        {{ guardando() ? 'Guardando…' : 'Crear sucursal' }}
+        {{ guardando() ? 'Guardando…' : sucursal() ? 'Guardar cambios' : 'Crear sucursal' }}
       </button>
     </form>
   `,
@@ -96,10 +111,30 @@ import { Sucursal } from '../models/sucursal';
         padding: 0.65rem 0.8rem;
         min-height: 2.65rem;
       }
-      .campo input:focus {
+      .campo input:focus,
+      .campo select:focus {
         outline: none;
         border-color: #c45c52;
         box-shadow: 0 0 0 3px rgba(196, 92, 82, 0.2);
+      }
+      .campo select {
+        width: 100%;
+        margin: 0;
+        font: inherit;
+        color: var(--ink);
+        background: #fff;
+        border: 1px solid #d5c4b4;
+        border-radius: 10px;
+        padding: 0.65rem 0.8rem;
+        min-height: 2.65rem;
+      }
+      .campo--linea {
+        grid-template-columns: auto 1fr;
+        align-items: center;
+      }
+      .campo--linea input {
+        width: auto;
+        min-height: auto;
       }
       .aviso-error {
         margin: 0;
@@ -122,11 +157,26 @@ export class FormularioSucursalComponent {
   private readonly api = inject(ApiService);
   /** Sin tarjeta propia: para usar dentro de un modal. */
   readonly plano = input(false);
+  readonly sucursal = input<Sucursal | null>(null);
   readonly creada = output<Sucursal>();
+  readonly guardada = output<Sucursal>();
 
-  form = { nombre: '', direccion: '' };
+  form = { nombre: '', direccion: '', formatoImpresion: 'ticket80', activa: true };
   error = signal('');
   guardando = signal(false);
+
+  constructor() {
+    effect(() => {
+      const actual = this.sucursal();
+      if (!actual) return;
+      this.form = {
+        nombre: actual.nombre,
+        direccion: actual.direccion,
+        formatoImpresion: actual.formatoImpresion || 'ticket80',
+        activa: actual.activa,
+      };
+    });
+  }
 
   guardar() {
     this.error.set('');
@@ -135,16 +185,32 @@ export class FormularioSucursalComponent {
       return;
     }
     this.guardando.set(true);
-    this.api.post<Sucursal>('/api/sucursales', this.form).subscribe({
+    const actual = this.sucursal();
+    const pedido = actual
+      ? this.api.put<Sucursal>(`/api/sucursales/${actual.id}`, this.form)
+      : this.api.post<Sucursal>('/api/sucursales', {
+          nombre: this.form.nombre,
+          direccion: this.form.direccion,
+        });
+    pedido.subscribe({
       next: (s) => {
-        this.form = { nombre: '', direccion: '' };
         this.guardando.set(false);
-        this.creada.emit(s);
+        if (actual) this.guardada.emit(s);
+        else {
+          this.form = { nombre: '', direccion: '', formatoImpresion: 'ticket80', activa: true };
+          this.creada.emit(s);
+        }
       },
       error: (e) => {
         this.guardando.set(false);
         const msg = e?.error?.error;
-        this.error.set(typeof msg === 'string' && msg.trim() ? msg : 'No se pudo crear la sucursal.');
+        this.error.set(
+          typeof msg === 'string' && msg.trim()
+            ? msg
+            : actual
+              ? 'No se pudo guardar la sucursal.'
+              : 'No se pudo crear la sucursal.',
+        );
       },
     });
   }

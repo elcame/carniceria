@@ -17,11 +17,11 @@ export interface PersonaResumen {
   template: `
     <section class="bloque" data-tour="personal-por-sucursal">
       <header class="bloque__cabecera">
-        <div>
+        <div class="bloque__titulo">
           <h2>Nómina por sucursal</h2>
-          <p>Quién trabaja en cada local. Gestione roles y pagos en Nómina.</p>
+          <a class="btn" routerLink="/panel/nomina">Ir a Nómina</a>
         </div>
-        <a class="btn" routerLink="/panel/nomina">Ir a Nómina</a>
+        <p>Quién trabaja en cada local. Gestione roles y pagos en Nómina.</p>
       </header>
 
       <div class="grid">
@@ -48,39 +48,48 @@ export interface PersonaResumen {
   `,
   styles: [
     `
+      :host {
+        display: block;
+        min-width: 0;
+        height: 100%;
+      }
       .bloque {
         background: var(--paper);
         border: 1px solid var(--line);
         border-radius: 14px;
         padding: 1.15rem 1.25rem 1.3rem;
         box-shadow: 0 10px 28px rgba(26, 12, 9, 0.04);
+        height: 100%;
+        box-sizing: border-box;
       }
       .bloque__cabecera {
-        display: flex;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: 1rem;
-        flex-wrap: wrap;
         margin-bottom: 1rem;
+      }
+      .bloque__titulo {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
       }
       .bloque__cabecera h2 {
         margin: 0;
         font-size: 1.2rem;
       }
       .bloque__cabecera p {
-        margin: 0.35rem 0 0;
+        margin: 0.4rem 0 0;
         color: var(--muted);
         font-size: 0.95rem;
       }
       .bloque__cabecera .btn {
         text-decoration: none;
+        flex-shrink: 0;
         min-height: 2.4rem;
         border-radius: 10px;
         padding: 0.5rem 0.95rem;
       }
       .grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+        grid-template-columns: 1fr;
         gap: 0.85rem;
       }
       .card {

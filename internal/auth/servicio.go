@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/pc/carniceria/internal/plataforma"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -36,6 +37,9 @@ func (s *Servicio) Login(ctx context.Context, req LoginRequest) (usuarioFila, uu
 	if err != nil {
 		return usuarioFila{}, uuid.Nil, errors.New("credenciales inválidas")
 	}
+	if u.PasswordHash == "" {
+		return usuarioFila{}, uuid.Nil, errors.New("credenciales inválidas")
+	}
 	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(req.Password)); err != nil {
 		return usuarioFila{}, uuid.Nil, errors.New("credenciales inválidas")
 	}
@@ -51,7 +55,45 @@ func (s *Servicio) Login(ctx context.Context, req LoginRequest) (usuarioFila, uu
 	return u, sucursal, nil
 }
 
-func (s *Servicio) CrearCajero(ctx context.Context, carniceriaID uuid.UUID, req CrearCajeroRequest) (UsuarioVista, error) {
+func (s *Servicio) EntrarGoogle(ctx context.Context, email string) (usuarioFila, uuid.UUID, string, error) {
+	cuenta, err := s.repo.BuscarCuentaPorEmail(ctx, email)
+	if err != nil {
+		return usuarioFila{}, uuid.Nil, "", err
+	}
+	decision, err := decidirGoogle(cuenta)
+	if err != nil {
+		return usuarioFila{}, uuid.Nil, "", err
+	}
+	if decision == googleAlta {
+		return usuarioFila{}, uuid.Nil, decision, nil
+	}
+	sucursal, err := s.repo.PrimeraSucursalDueno(ctx, cuenta.CarniceriaID)
+	if err != nil {
+		return usuarioFila{}, uuid.Nil, "", errors.New("usuario sin sucursal asignada")
+	}
+	return *cuenta, sucursal, decision, nil
+}
+
+func (s *Servicio) RegistrarGoogle(ctx context.Context, email, nombre, carniceriaNombre string) (usuarioFila, uuid.UUID, error) {
+	if err := validarAltaGoogle(carniceriaNombre); err != nil {
+		return usuarioFila{}, uuid.Nil, err
+	}
+	cuenta, err := s.repo.BuscarCuentaPorEmail(ctx, email)
+	if err != nil {
+		return usuarioFila{}, uuid.Nil, err
+	}
+	if cuenta != nil {
+		return usuarioFila{}, uuid.Nil, errors.New("ese correo ya tiene cuenta")
+	}
+	return s.repo.Registrar(ctx, RegistroRequest{
+		Email:            email,
+		Nombre:           nombreGoogle(nombre, email),
+		CarniceriaNombre: carniceriaNombre,
+		SucursalNombre:   "Principal",
+	}, "")
+}
+
+func (s *Servicio) CrearCajero(ctx context.Context, ses plataforma.Sesion, req CrearCajeroRequest) (UsuarioVista, error) {
 	if strings.TrimSpace(req.Email) == "" || strings.TrimSpace(req.Nombre) == "" || len(req.Password) < 6 {
 		return UsuarioVista{}, errors.New("datos de cajero incompletos")
 	}
@@ -62,15 +104,15 @@ func (s *Servicio) CrearCajero(ctx context.Context, carniceriaID uuid.UUID, req 
 	if err != nil {
 		return UsuarioVista{}, err
 	}
-	return s.repo.CrearCajero(ctx, carniceriaID, req, string(hash))
+	return s.repo.CrearCajero(ctx, ses, req, string(hash))
 }
 
 func (s *Servicio) ListarCajeros(ctx context.Context, carniceriaID uuid.UUID) ([]UsuarioVista, error) {
 	return s.repo.ListarCajeros(ctx, carniceriaID)
 }
 
-func (s *Servicio) SetActivo(ctx context.Context, carniceriaID, usuarioID uuid.UUID, activo bool) error {
-	return s.repo.SetActivo(ctx, carniceriaID, usuarioID, activo)
+func (s *Servicio) SetActivo(ctx context.Context, ses plataforma.Sesion, usuarioID uuid.UUID, activo bool) error {
+	return s.repo.SetActivo(ctx, ses, usuarioID, activo)
 }
 
 func validarRegistro(req RegistroRequest) error {

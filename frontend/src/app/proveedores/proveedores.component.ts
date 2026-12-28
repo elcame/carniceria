@@ -1,12 +1,16 @@
-import { Component, OnDestroy, OnInit, effect, inject, signal } from '@angular/core';
+import { Component, OnDestroy, OnInit, ViewChild, effect, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Subscription } from 'rxjs';
+import { AltaProductoRapidoComponent } from '../inventario/componentes/componente-alta-producto/alta-producto-rapido.component';
 import { ResumenEntradas } from '../inventario/models/entrada';
+import { Producto } from '../inventario/models/producto';
 import { ApiService } from '../nucleo/api.service';
 import { TutorialService } from '../tutorial/tutorial.service';
 import { CartasResumenComponent } from './componentes/componente-cartas-resumen/cartas-resumen.component';
 import { FormularioProveedorComponent } from './componentes/componente-formulario/formulario-proveedor.component';
 import { ListadoProveedoresComponent } from './componentes/componente-lista/listado-proveedores.component';
+import { FormularioCompraComponent } from './compra/formulario-compra.component';
+import { FormularioPagoProveedorComponent } from './pago/formulario-pago-proveedor.component';
 import {
   PeriodoSeleccionado,
   SelectorPeriodoComponent,
@@ -22,13 +26,16 @@ import { Proveedor } from './models/proveedor';
     CartasResumenComponent,
     ListadoProveedoresComponent,
     FormularioProveedorComponent,
+    FormularioCompraComponent,
+    FormularioPagoProveedorComponent,
+    AltaProductoRapidoComponent,
   ],
   template: `
     <section class="page proveedores" data-tour="pagina-proveedores">
       <header class="proveedores__intro">
         <div>
           <h1>Proveedores</h1>
-          <p>Quién le vende la carne al local. Úselos al registrar ingresos de inventario.</p>
+          <p>Quién le vende la carne al local. Desde aquí puede comprar, pagar y ver el saldo.</p>
         </div>
         <button
           type="button"
@@ -51,6 +58,8 @@ import { Proveedor } from './models/proveedor';
         [mes]="mes()"
         (editar)="editar($event)"
         (desactivar)="desactivar($event)"
+        (comprar)="abrirCompra($event)"
+        (pagar)="abrirPago($event)"
       />
 
       @if (mostrarNuevo()) {
@@ -67,6 +76,60 @@ import { Proveedor } from './models/proveedor';
               <button type="button" class="cerrar" (click)="cerrarNuevo()" aria-label="Cerrar">×</button>
             </header>
             <app-formulario-proveedor [plano]="true" (creado)="onCreado($event)" />
+          </div>
+        </div>
+      }
+
+      @if (comprando(); as p) {
+        <div
+          class="modal-fondo"
+          [class.modal-fondo--con-alta]="altaCompra()"
+          (click)="onFondoCompra()"
+          role="presentation"
+        >
+          <div class="compra-grupo">
+            <div class="modal modal--compra" role="dialog" aria-modal="true" (click)="$event.stopPropagation()">
+              <header class="modal__cabecera">
+                <h2>Comprar</h2>
+                <button type="button" class="cerrar" (click)="cerrarCompra()" aria-label="Cerrar">×</button>
+              </header>
+              <app-formulario-compra
+                [proveedor]="p"
+                (cerrado)="cerrarCompra()"
+                (guardada)="onCompraGuardada()"
+                (pedirAlta)="altaCompra.set(true)"
+              />
+            </div>
+            @if (altaCompra()) {
+              <div
+                class="modal modal--alta-prod"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="titulo-nuevo-prod-compra"
+                (click)="$event.stopPropagation()"
+              >
+                <header class="modal__cabecera">
+                  <h2 id="titulo-nuevo-prod-compra">Nuevo producto</h2>
+                  <button type="button" class="cerrar" (click)="altaCompra.set(false)" aria-label="Cerrar">×</button>
+                </header>
+                <app-alta-producto-rapido
+                  (creado)="onProductoCompraCreado($event)"
+                  (cancelado)="altaCompra.set(false)"
+                />
+              </div>
+            }
+          </div>
+        </div>
+      }
+
+      @if (pagando(); as p) {
+        <div class="modal-fondo" (click)="cerrarPago()" role="presentation">
+          <div class="modal" role="dialog" aria-modal="true" (click)="$event.stopPropagation()">
+            <header class="modal__cabecera">
+              <h2>Pagar al proveedor</h2>
+              <button type="button" class="cerrar" (click)="cerrarPago()" aria-label="Cerrar">×</button>
+            </header>
+            <app-formulario-pago-proveedor [proveedor]="p" (cerrado)="cerrarPago()" (pagado)="onPagoRegistrado()" />
           </div>
         </div>
       }
@@ -128,6 +191,22 @@ import { Proveedor } from './models/proveedor';
         padding: 1rem;
         z-index: 40;
       }
+      .compra-grupo {
+        position: relative;
+        width: min(980px, calc(100vw - 2rem));
+      }
+      .modal-fondo--con-alta .compra-grupo {
+        --compra: min(980px, calc(100vw - 2rem));
+        --alta: min(420px, calc(100vw - 2rem));
+        --falta: max(
+          0px,
+          calc(var(--compra) / 2 + 0.85rem + var(--alta) + 1rem - 50vw)
+        );
+        transform: translateX(calc(-1 * var(--falta)));
+      }
+      .modal--ancho {
+        width: min(640px, 100%);
+      }
       .modal {
         width: min(480px, 100%);
         max-height: min(92vh, 720px);
@@ -139,6 +218,20 @@ import { Proveedor } from './models/proveedor';
         gap: 1rem;
         border: 1px solid var(--line);
         box-shadow: 0 28px 56px rgba(26, 12, 9, 0.28);
+      }
+      .modal.modal--compra {
+        width: 100%;
+        max-height: 96vh;
+        overflow: auto;
+      }
+      .modal.modal--alta-prod {
+        position: absolute;
+        left: calc(100% + 0.85rem);
+        top: 50%;
+        transform: translateY(-50%);
+        width: min(420px, calc(100vw - 2rem));
+        max-height: 96vh;
+        overflow: auto;
       }
       .modal__cabecera {
         display: flex;
@@ -219,6 +312,10 @@ export class ProveedoresComponent implements OnInit, OnDestroy {
   readonly proveedores = signal<Proveedor[]>([]);
   readonly mostrarNuevo = signal(false);
   readonly editando = signal<Proveedor | null>(null);
+  readonly comprando = signal<Proveedor | null>(null);
+  readonly altaCompra = signal(false);
+  readonly pagando = signal<Proveedor | null>(null);
+  @ViewChild(FormularioCompraComponent) private formCompra?: FormularioCompraComponent;
   readonly errorEdicion = signal('');
   edicion = { id: '', nombre: '', nit: '', telefono: '', contacto: '', notas: '', activo: true };
 
@@ -320,5 +417,47 @@ export class ProveedoresComponent implements OnInit, OnDestroy {
     this.api.put(`/api/proveedores/${p.id}`, { ...p, activo: false }).subscribe({
       next: () => this.cargarProveedores(),
     });
+  }
+
+  abrirCompra(p: Proveedor) {
+    this.altaCompra.set(false);
+    this.comprando.set(p);
+  }
+
+  cerrarCompra() {
+    this.altaCompra.set(false);
+    this.comprando.set(null);
+  }
+
+  onFondoCompra() {
+    if (this.altaCompra()) {
+      this.altaCompra.set(false);
+      return;
+    }
+    this.cerrarCompra();
+  }
+
+  onProductoCompraCreado(producto: Producto) {
+    this.formCompra?.onProductoCreado(producto);
+    this.altaCompra.set(false);
+  }
+
+  onCompraGuardada() {
+    this.cerrarCompra();
+    this.cargarProveedores();
+    this.cargarResumen();
+  }
+
+  abrirPago(p: Proveedor) {
+    this.pagando.set(p);
+  }
+
+  cerrarPago() {
+    this.pagando.set(null);
+  }
+
+  onPagoRegistrado() {
+    this.cerrarPago();
+    this.cargarProveedores();
   }
 }
